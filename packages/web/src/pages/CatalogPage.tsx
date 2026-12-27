@@ -1,0 +1,611 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import {
+  Bot,
+  Check,
+  CheckSquare,
+  Copy,
+  Download,
+  ListChecks,
+  Loader2,
+  Minus,
+  RotateCcw,
+  Search,
+  Trash2,
+} from "lucide-react";
+import {
+  buildListingExportZip,
+  formatItemNumber,
+  listingExportToast,
+  resolveListedToggleStatus,
+  writeListingXlsx,
+} from "@open-etsy-studio/core/browser";
+import { studioApi } from "../lib/api";
+import { buildAgentCopyPrompt } from "../lib/prompts";
+import type {
+  AgentTaskKind,
+  ProductCounts,
+  ProductFilterStatus,
+  ProductListItem,
+  ShopRecord,
+} from "../lib/types";
+import { triggerBlobDownload } from "../lib/upload";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { CopyToShopModal } from "../components/CopyToShopModal";
+import { ProductCard } from "../components/ProductCard";
+
+export interface CatalogPageProps {
+  shops: ShopRecord[];
+  activeShop: ShopRecord | null;
+  refreshToken: number;
+  onOpenQueue: () => void;
+  onToast: (toast: { tone: "ok" | "info" | "error" | "progress"; title: string; detail?: string; progressPercent?: number }) => void;
+}
+
+const FILTER_OPTIONS: Array<{ key: ProductFilterStatus; label: string; countKey: keyof ProductCounts }> = [
+  { key: "all", label: "All", countKey: "all" },
+  { key: "draft", label: "Draft", countKey: "draft" },
+  { key: "approved", label: "Approved", countKey: "approved" },
+  { key: "published", label: "Listed", countKey: "published" },
+  { key: "trashed", label: "Trash", countKey: "trashed" },
+];
+
+export function CatalogPage({
+  shops,
+  activeShop,
+  refreshToken,
+  onOpenQueue,
+  onToast,
+}: CatalogPageProps) {
+  const [statusFilter, setStatusFilter] = useState<ProductFilterStatus>("all");
+  const [search, setSearch] = useState("");
+  const [products, setProducts] = useState<ProductListItem[]>([]);
+  const [counts, setCounts] = useState<ProductCounts>({
+    all: 0,
+    draft: 0,
+    approved: 0,
+    published: 0,
+    trashed: 0,
+  });
+  const [loading, setLoading] = useState(true);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [queueKind, setQueueKind] = useState<AgentTaskKind>("copywriting.create");
+  const [exporting, setExporting] = useState(false);
+  const [copyModalOpen, setCopyModalOpen] = useState(false);
+  const [copyPending, setCopyPending] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    mode: "reset" | "delete-forever";
+    productIds: string[];
+  } | null>(null);
+  const [confirmPending, setConfirmPending] = useState(false);
+
+  const loadProducts = useCallback(async () => {
+    if (!activeShop) {
+      setProducts([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await studioApi.listProducts({
+        shopId: activeShop.id,
+        status: statusFilter,
+        search,
+      });
+      setProducts(res.products ?? []);
+      if (res.counts) setCounts(res.counts);
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Failed to load products",
+        detail: err instanceof Error ? err.message : "Server unreachable.",
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [activeShop, statusFilter, search, onToast]);
+
+  useEffect(() => {
+    void loadProducts();
+  }, [loadProducts, refreshToken]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => prev.filter((id) => products.some((p) => p.id === id)));
+  }, [products]);
+
+  const selectedProducts = useMemo(
+    () => products.filter((p) => selectedIds.includes(p.id)),
+    [products, selectedIds],
+  );
+  const selectedCount = selectedProducts.length;
+  const allSelected = products.length > 0 && selectedCount === products.length;
+  const partiallySelected = selectedCount > 0 && !allSelected;
+  const hasBuiltRecords = useMemo(
+    () =>
+      products.some(
+        (p) => Boolean(p.latestDraft) || (p.sceneCount ?? 0) > 0 || Boolean(p.hasPromptPack),
+      ),
+    [products],
+  );
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(products.map((p) => p.id));
+    }
+  };
+
+  const handleToggleListed = async (product: ProductListItem, nextListed: boolean) => {
+    const nextStatus = resolveListedToggleStatus({
+      nextListed,
+      hasApprovedDraft: Boolean(product.hasApprovedDraft || product.latestDraft?.review_status === "approved"),
+    });
+    setProducts((prev) =>
+      prev.map((p) => (p.id === product.id ? { ...p, status: nextStatus } : p)),
+    );
+    try {
+      await studioApi.bulkSetListed([product.id], nextListed);
+      onToast({
+        tone: "ok",
+        title: nextListed
+          ? `${formatItemNumber(product.item_number)} marked Listed`
+          : `${formatItemNumber(product.item_number)} unmarked`,
+      });
+      await loadProducts();
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not update listed status",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+      await loadProducts();
+    }
+  };
+
+  const handleSaveCustomPrice = async (product: ProductListItem, price: string | null) => {
+    try {
+      await studioApi.updateProduct(product.id, { custom_listing_price: price });
+      setProducts((prev) =>
+        prev.map((p) => (p.id === product.id ? { ...p, custom_listing_price: price } : p)),
+      );
+      onToast({
+        tone: "ok",
+        title: price ? "Custom price saved" : "Reset to Auto price",
+      });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not update price",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    }
+  };
+
+  const handleTrashBulk = async (ids: string[], trashed: boolean) => {
+    try {
+      await studioApi.bulkSetTrashed(ids, trashed);
+      onToast({
+        tone: "ok",
+        title: trashed ? `Moved ${ids.length} to Trash` : `Restored ${ids.length} product(s)`,
+      });
+      setSelectedIds([]);
+      await loadProducts();
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Trash update failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    }
+  };
+
+  const handleListedBulk = async (ids: string[], listed: boolean) => {
+    try {
+      await studioApi.bulkSetListed(ids, listed);
+      onToast({
+        tone: "ok",
+        title: listed ? `Marked ${ids.length} as Listed` : `Marked ${ids.length} as Unlisted`,
+      });
+      setSelectedIds([]);
+      await loadProducts();
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Bulk listed update failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    }
+  };
+
+  const handleQueueForAgent = async () => {
+    if (!activeShop || selectedIds.length === 0) return;
+    try {
+      await studioApi.enqueueTasks({
+        shopId: activeShop.id,
+        productIds: selectedIds,
+        kind: queueKind,
+      });
+      onToast({
+        tone: "ok",
+        title: `Queued ${selectedIds.length} product(s)`,
+        detail: "Your connected AI agent can pick them up via MCP or studio-cli.",
+      });
+      setSelectedIds([]);
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not queue tasks",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    }
+  };
+
+  const handleCopyPrompt = async () => {
+    if (selectedProducts.length === 0) return;
+    const prompt = buildAgentCopyPrompt(selectedProducts, activeShop?.shop_name);
+    try {
+      await navigator.clipboard.writeText(prompt);
+      onToast({ tone: "ok", title: "Agent prompt copied", detail: "Paste into Antigravity, Claude Code, Cursor, or Codex." });
+    } catch {
+      onToast({ tone: "error", title: "Clipboard blocked" });
+    }
+  };
+
+  const handleExportZip = async () => {
+    if (selectedIds.length === 0) return;
+    setExporting(true);
+    try {
+      const rows = await studioApi.getExportListingData(selectedIds);
+      const result = await buildListingExportZip(rows, {
+        mode: rows.length === 1 ? "single" : "batch",
+        shopName: activeShop?.shop_name,
+        fetchBytes: studioApi.fetchBytes,
+        writeXlsx: writeListingXlsx,
+        onProgress: ({ done, total }) => {
+          onToast({
+            tone: "progress",
+            title: "Packing listing export…",
+            detail: `Verified ${done}/${total} clean photos`,
+            progressPercent: total > 0 ? Math.round((done / total) * 100) : 100,
+          });
+        },
+      });
+      triggerBlobDownload(result.bytes, result.fileName, "application/zip");
+      onToast(listingExportToast(result, rows.length === 1 ? "single" : "batch"));
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Export failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleCopyToShop = async (targetShopId: string) => {
+    if (selectedIds.length === 0) return;
+    setCopyPending(true);
+    try {
+      for (const id of selectedIds) {
+        await studioApi.cloneToShop(id, targetShopId);
+      }
+      setCopyModalOpen(false);
+      setSelectedIds([]);
+      onToast({ tone: "ok", title: `Copied ${selectedIds.length} product(s) to sibling shop` });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Copy to shop failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setCopyPending(false);
+    }
+  };
+
+  const handleConfirmAction = async () => {
+    if (!confirmState || !activeShop) return;
+    setConfirmPending(true);
+    try {
+      if (confirmState.mode === "reset") {
+        await studioApi.resetBuilt(
+          activeShop.id,
+          confirmState.productIds.length > 0 ? confirmState.productIds : undefined,
+        );
+        onToast({
+          tone: "ok",
+          title: "Reset built drafts & scenes",
+          detail: "Products and raw supplier photos were preserved.",
+        });
+      } else {
+        await studioApi.bulkDelete(confirmState.productIds);
+        onToast({ tone: "ok", title: `Deleted ${confirmState.productIds.length} product(s) forever` });
+      }
+      setConfirmState(null);
+      setSelectedIds([]);
+      await loadProducts();
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Action failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setConfirmPending(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto w-full max-w-5xl space-y-5 p-6 pb-28">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="mono-head">Step 2 · Catalog</p>
+          <h1 className="font-display text-2xl font-bold text-ink">My Products</h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={onOpenQueue} className="btn-secondary min-h-[38px] text-xs">
+            <ListChecks size={14} aria-hidden="true" />
+            <span>Queue</span>
+          </button>
+          <Link to="/harvest" className="btn-primary min-h-[38px] text-xs">
+            + Add Product
+          </Link>
+        </div>
+      </header>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="group" aria-label="Filter products by status" className="flex flex-wrap gap-1.5">
+          {FILTER_OPTIONS.map((opt) => {
+            const active = statusFilter === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setStatusFilter(opt.key)}
+                className={`min-h-[36px] cursor-pointer rounded-full border-2 px-3 text-xs font-bold transition ${
+                  active
+                    ? "border-line bg-accent text-accent-on shadow-hard-xs"
+                    : "border-hair bg-card text-muted hover:border-line hover:text-ink"
+                }`}
+              >
+                {opt.label} ({counts[opt.countKey] ?? 0})
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search
+            size={14}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search #NNN or title…"
+            className="input min-h-[38px] pl-9 text-xs"
+          />
+        </div>
+      </div>
+
+      <div
+        data-testid="catalog-oneshot-toolbar"
+        className="flex flex-wrap items-center gap-2 rounded-control border border-hair bg-bg-2 px-3 py-2"
+      >
+        <button
+          type="button"
+          role="checkbox"
+          data-testid="catalog-select-all-btn"
+          aria-checked={allSelected ? true : partiallySelected ? "mixed" : false}
+          aria-label="Select all products"
+          disabled={products.length === 0}
+          onClick={toggleSelectAll}
+          className="inline-flex min-h-[34px] cursor-pointer items-center gap-2 rounded-control border border-hair bg-card px-3 text-xs font-bold text-ink hover:border-line disabled:opacity-50"
+        >
+          <span className="inline-flex h-4 w-4 items-center justify-center rounded-sm border border-line bg-bg">
+            {allSelected ? (
+              <Check size={11} aria-hidden="true" />
+            ) : partiallySelected ? (
+              <Minus size={11} aria-hidden="true" />
+            ) : null}
+          </span>
+          <span>
+            {allSelected ? `Deselect all (${selectedCount})` : `Select all (${products.length})`}
+          </span>
+        </button>
+
+        {selectedCount === 0 && hasBuiltRecords && statusFilter !== "trashed" && (
+          <button
+            type="button"
+            data-testid="catalog-reset-built-btn"
+            onClick={() => setConfirmState({ mode: "reset", productIds: [] })}
+            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-control border border-hair bg-card px-3 text-xs font-semibold text-muted hover:border-line hover:text-ink"
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            <span>Reset Built</span>
+          </button>
+        )}
+      </div>
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted">
+          <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+          <span>Loading products…</span>
+        </div>
+      ) : products.length === 0 ? (
+        <div className="card space-y-3 p-10 text-center">
+          <CheckSquare size={26} className="mx-auto text-muted" aria-hidden="true" />
+          <h2 className="font-display text-lg font-bold text-ink">
+            {statusFilter === "trashed" ? "Trash is empty" : "No products here yet"}
+          </h2>
+          <p className="text-sm text-muted">
+            {statusFilter === "trashed"
+              ? "Trashed items appear here before you delete them permanently."
+              : "Drop supplier photos in Add Products or clip straight from the Chrome extension."}
+          </p>
+          {statusFilter !== "trashed" && (
+            <div>
+              <Link to="/harvest" className="btn-primary text-xs">
+                Add your first product
+              </Link>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2">
+          {products.map((product) => (
+            <ProductCard
+              key={product.id}
+              product={product}
+              shop={activeShop}
+              selected={selectedIds.includes(product.id)}
+              onToggleSelect={toggleSelect}
+              onToggleListed={(p, listed) => void handleToggleListed(p, listed)}
+              onSaveCustomPrice={handleSaveCustomPrice}
+              onTrash={(p) => void handleTrashBulk([p.id], true)}
+              onRestore={(p) => void handleTrashBulk([p.id], false)}
+              onDeleteForever={(p) => setConfirmState({ mode: "delete-forever", productIds: [p.id] })}
+            />
+          ))}
+        </div>
+      )}
+
+      {selectedCount > 0 && (
+        <div
+          data-testid="catalog-floating-bulk-bar"
+          className="fixed bottom-4 left-1/2 z-30 flex w-[calc(100vw-2rem)] max-w-4xl -translate-x-1/2 flex-wrap items-center gap-2 rounded-card border-2 border-line bg-card p-3 shadow-hard-lg"
+        >
+          <span className="chip border-line bg-accent text-accent-on">
+            {selectedCount} selected
+          </span>
+
+          {statusFilter === "trashed" ? (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleTrashBulk(selectedIds, false)}
+                className="btn-secondary min-h-[34px] px-3 text-xs"
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>Restore</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmState({ mode: "delete-forever", productIds: selectedIds })}
+                className="btn min-h-[34px] border-danger-fg bg-danger-bg px-3 text-xs text-danger-fg"
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>Delete forever</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <select
+                value={queueKind}
+                onChange={(e) => setQueueKind(e.target.value as AgentTaskKind)}
+                aria-label="Task kind"
+                className="h-[34px] rounded-control border border-line bg-bg px-2 text-xs font-semibold text-ink"
+              >
+                <option value="copywriting.create">Copy</option>
+                <option value="listing.full">Copy + Scenes</option>
+                <option value="listing.audit">Audit</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => void handleQueueForAgent()}
+                className="btn-primary min-h-[34px] px-3 text-xs"
+              >
+                <Bot size={13} aria-hidden="true" />
+                <span>Queue for Agent</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyPrompt()}
+                className="btn-secondary min-h-[34px] px-3 text-xs"
+              >
+                <Copy size={13} aria-hidden="true" />
+                <span>Copy Agent Prompt</span>
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => void handleExportZip()}
+                className="btn-secondary min-h-[34px] px-3 text-xs"
+              >
+                {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                <span>Export (.zip)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleListedBulk(selectedIds, true)}
+                className="btn-secondary min-h-[34px] px-2.5 text-xs"
+              >
+                Mark Listed
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleListedBulk(selectedIds, false)}
+                className="btn-secondary min-h-[34px] px-2.5 text-xs"
+              >
+                Mark Unlisted
+              </button>
+              <button
+                type="button"
+                onClick={() => setCopyModalOpen(true)}
+                className="btn-secondary min-h-[34px] px-2.5 text-xs"
+              >
+                Copy to Shop
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTrashBulk(selectedIds, true)}
+                className="btn min-h-[34px] border-danger-fg bg-danger-bg px-2.5 text-xs text-danger-fg"
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>Trash</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      <CopyToShopModal
+        open={copyModalOpen}
+        onClose={() => setCopyModalOpen(false)}
+        shops={shops}
+        activeShopId={activeShop?.id ?? null}
+        productLabel={`${selectedCount} selected product${selectedCount === 1 ? "" : "s"}`}
+        pending={copyPending}
+        onConfirm={handleCopyToShop}
+      />
+
+      <ConfirmDialog
+        open={confirmState !== null}
+        title={
+          confirmState?.mode === "reset"
+            ? "Reset built drafts & scenes?"
+            : "Delete products forever?"
+        }
+        description={
+          confirmState?.mode === "reset"
+            ? "Drafts, generated scenes, prompt packs, and queued tasks will be cleared for this shop. Raw supplier photos stay safe."
+            : `This permanently removes ${confirmState?.productIds.length ?? 0} product(s) and all local images from disk.`
+        }
+        confirmLabel={confirmState?.mode === "reset" ? "Reset Built" : "Delete forever"}
+        tone="danger"
+        pending={confirmPending}
+        onConfirm={() => void handleConfirmAction()}
+        onCancel={() => setConfirmState(null)}
+      />
+    </div>
+  );
+}

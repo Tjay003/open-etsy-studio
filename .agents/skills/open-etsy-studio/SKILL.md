@@ -1,0 +1,90 @@
+---
+name: open-etsy-studio
+description: Process queued Etsy listing tasks locally in Open Etsy Studio using MCP tools or studio-cli fallback — inspect 48-tile contact sheets and sizing charts, draft & self-polish SEO-scored listing copy, and generate or save $0 I2I scene prompt packs with automatic Sharp EXIF/C2PA scrubbing.
+---
+
+# Open Etsy Studio — Agent Execution Skill
+
+Use this skill whenever the user asks you to run the Open Etsy Studio queue, write/audit Etsy listing copy, build product contact sheets, generate listing scene photos, or prepare a `$0` I2I scene prompt pack.
+
+Everything runs **locally** on the user's machine (`./data/` or `$OPEN_ETSY_STUDIO_DATA_DIR`). Zero cloud API keys and zero Docker are needed.
+
+## Grounding Rules (Non-Negotiable)
+
+- **Inspect before writing:** Always view `contact-sheet.jpg` and every pinned sizing/dimension image before drafting titles, descriptions, tags, or scene prompts.
+- **No hallucinated specs:** Every material, dimension, weight, variant count, color, or included accessory must come strictly from verified supplier photos, sizing charts, or product notes. If something is unreadable, omit it or note it as unverified.
+- **Respect shop rules:** Always follow the active shop's `voice`, `brand_profile`, `seo_rules`, `formatting_rules`, `description_structure`, `banned_language`, and `policy_footer`.
+- **Zero AI clichés:** Avoid filler phrases like "elevate your space", "timeless elegance", "game-changer", "must-have", "perfect addition", "stunning piece", "transform your home", "unparalleled", or "exquisite craftsmanship".
+- **Scrub every generated photo:** Never bypass `studio_scene_import_and_scrub` — all scenes must pass through Sharp EXIF/IPTC/XMP/C2PA stripping and forensics verification.
+
+## Step-by-Step Workflow (MCP Tools)
+
+### 1. Check Studio Status & Active Shop
+Call `studio_status`.
+- Confirm database connectivity, `dataDir`, `activeShopId`, active shop rules, and live task counts.
+- If multiple shops exist and the user specifies one, note its `shopId` before listing tasks.
+
+### 2. List & Claim Queued Work
+1. Call `studio_tasks_list` (optionally filtered by `status: "queued"` and `shopId`).
+2. Call `studio_tasks_claim` for the task you are taking (returns product metadata, notes, shop rules, and task `kind`).
+3. Keep the browser UI live by reporting progress/completion as you finish each product.
+
+### 3. Build & Visually Inspect Contact Sheet
+1. Call `studio_product_build_contact_sheet` with `{ productId }`.
+2. Open the returned `localPath` (`.../evidence/contact-sheet.jpg`, up to 48 deduplicated tiles) using your image viewing / file inspection tool.
+3. Also open every image listed in `sizingImages` at full resolution so measurement tables, diagrams, and text labels are read accurately.
+
+### 4. Draft Copy & Self-Polish with SEO Scorecard
+1. Write grounded Etsy listing copy matching the shop's rules:
+   - **Title:** Clear, front-loaded buyer search phrase, max 140 chars, readable on Etsy, Google Shopping, and Pinterest.
+   - **Tags:** Exactly **13 multi-word tags**, each **≤ 20 characters**, valid Etsy characters, zero duplicates.
+   - **Description:** Crisp search-snippet opener, scannable specs/dimensions grounded in the contact sheet & sizing charts, and the shop's `policy_footer` (when configured).
+   - **Category:** Specific Etsy leaf category path (not a generic top-level bucket).
+2. Call `studio_draft_save` with `{ productId, title, description, tags, category }`.
+3. Inspect the returned **SEO Scorecard** (`score`, `grade`, and 8 checks: `tag_slots`, `multi_word_tags`, `title_seo`, `search_snippet_opener`, `category_depth`, `zero_ai_cliches`, `evidence_and_depth`, `buyer_clarity_footer`).
+4. **Self-polish rule:** If `score < 85` OR any check fails / emits a warning, tighten the copy once and call `studio_draft_save` again to produce a higher-scoring version.
+
+### 5. Generate Scenes (Choose Tier 1 or Tier 2)
+
+#### Tier 1 — Agents WITH Native Image Generation (e.g., Antigravity)
+1. Call `studio_scene_prepare` with `{ productId }` to retrieve:
+   - Primary product reference image path
+   - Shop's `scene_design_theme` and ordered `scene_slots` blueprint
+2. For each required slot, generate a clean, photorealistic, text-free Etsy listing scene using your native image generation tool, strictly preserving the exact product geometry, color, hardware, and scale from the reference photo.
+3. Call `studio_scene_import_and_scrub` with `{ productId, scenes: [{ filePath, presetKey, prompt, altText, approved }] }`.
+   - Sharp strips EXIF/IPTC/XMP/C2PA metadata, logs forensics, saves under `./data/assets/`, and pushes a live SSE update directly to the open browser tab.
+
+#### Tier 2 — Agents WITHOUT Native Image Generation (e.g., Claude Code, Cursor, Codex)
+1. Call `studio_scene_save_prompt_pack` with `{ productId, mode, prompts }` containing one copy-pasteable image-to-image prompt per slot in the shop blueprint, explicitly anchored to the product reference photo and styling theme.
+2. Inform the user that the **`$0` I2I Prompt Pack** is saved in Studio under **Scenes & Prompts**. They can paste each prompt into Google Flow, Gemini, or ChatGPT with their reference image attached, then drag-and-drop the results into Studio's batch dropzone for automatic Sharp EXIF/C2PA scrubbing.
+
+### 6. Update Task & Report Summary
+Call `studio_tasks_update` to mark the claimed task `completed` (or `failed` with `errorMessage`), then provide a concise summary with:
+- Product `#NNN` and title
+- Final SEO score & grade (plus whether a self-polish pass ran)
+- Scenes imported & scrubbed (Tier 1) OR `$0` I2I Prompt Pack saved (Tier 2)
+- Direct link to inspect in browser: `http://127.0.0.1:4321/studio/<productId>`
+
+---
+
+## `studio-cli` Fallback (No MCP Connected)
+
+If your agent environment does not have MCP configured, use the bundled CLI fallback (`studio-cli` after linking, or `node packages/mcp/dist/cli.js`):
+
+```bash
+# Syntax: studio-cli <tool_name|list> [json_args] [--data-dir <path>]
+node packages/mcp/dist/cli.js list
+
+# Common workflow equivalents
+node packages/mcp/dist/cli.js studio_status '{"agentName":"cli-agent"}'
+node packages/mcp/dist/cli.js studio_tasks_list '{"status":"queued"}'
+node packages/mcp/dist/cli.js studio_tasks_claim '{"taskId":"<taskId>"}'
+node packages/mcp/dist/cli.js studio_product_build_contact_sheet '{"productId":"<productId>"}'
+node packages/mcp/dist/cli.js studio_draft_save '{"productId":"<productId>","title":"...","description":"...","tags":["..."],"category":"..."}'
+node packages/mcp/dist/cli.js studio_scene_prepare '{"productId":"<productId>"}'
+node packages/mcp/dist/cli.js studio_scene_import_and_scrub '{"productId":"<productId>","scenes":[{"filePath":"/abs/path/scene.png","presetKey":"hero","prompt":"...","approved":true}]}'
+node packages/mcp/dist/cli.js studio_scene_save_prompt_pack '{"productId":"<productId>","mode":"...","prompts":[...]}'
+node packages/mcp/dist/cli.js studio_tasks_update '{"taskId":"<taskId>","status":"completed"}'
+```
+
+> Run `node packages/mcp/dist/cli.js --help` for usage and all 15 tool names. Pass `--data-dir <path>` (or set `OPEN_ETSY_STUDIO_DATA_DIR`) if your data lives outside `./data`.

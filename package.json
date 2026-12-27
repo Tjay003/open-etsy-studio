@@ -1,0 +1,29 @@
+{
+  "name": "open-etsy-studio",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "packageManager": "pnpm@9.15.4",
+  "scripts": {
+    "studio": "pnpm --filter @open-etsy-studio/server start",
+    "dev": "pnpm --parallel --filter @open-etsy-studio/server --filter @open-etsy-studio/web dev",
+    "mcp": "pnpm --filter @open-etsy-studio/mcp start",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint packages tests",
+    "test": "vitest run --no-cache",
+    "extension:check": "node --check extension/background.js && node --check extension/content.js && node --check extension/popup.js && node --check extension/sidepanel.js && node --check extension/studio-bridge.js",
+    "check": "pnpm lint && pnpm build && pnpm typecheck && pnpm extension:check && pnpm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "@types/node": "^22.15.0",
+    "eslint": "^9.22.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1",
+    "vitest": "^3.0.9"
+  }
+}

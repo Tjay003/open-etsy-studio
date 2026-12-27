@@ -1,0 +1,176 @@
+import { useState, type ReactNode } from "react";
+import { NavLink } from "react-router-dom";
+import {
+  Bot,
+  FolderKanban,
+  HardDrive,
+  ListChecks,
+  NotebookPen,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PlusCircle,
+  ShieldCheck,
+  Store,
+} from "lucide-react";
+import type { ShopRecord, StudioStatus } from "../lib/types";
+import { BrandLogo, BrandMark } from "./BrandLogo";
+
+export interface AppShellProps {
+  status: StudioStatus;
+  activeShop: ShopRecord | null;
+  sseConnected: boolean;
+  queuedTasks: number;
+  onSelectShop: (shopId: string) => void;
+  onOpenQueue: () => void;
+  children: ReactNode;
+}
+
+const NAV_ITEMS = [
+  { to: "/harvest", label: "1. Add Products", icon: PlusCircle },
+  { to: "/catalog", label: "2. My Products", icon: FolderKanban },
+  { to: "/studio", label: "3. Listing Notebook", icon: NotebookPen },
+  { to: "/scrubber", label: "4. Photo Cleaner", icon: ShieldCheck },
+  { to: "/shop-profiles", label: "Shop Rules", icon: Store },
+  { to: "/agent", label: "Agent Setup", icon: Bot },
+];
+
+export function AppShell({
+  status,
+  activeShop,
+  sseConnected,
+  queuedTasks,
+  onSelectShop,
+  onOpenQueue,
+  children,
+}: AppShellProps) {
+  const [collapsed, setCollapsed] = useState(false);
+
+  return (
+    <div className="flex min-h-screen bg-bg text-ink">
+      <aside
+        className={`sticky top-0 flex h-screen shrink-0 flex-col border-r-2 border-line bg-bg-2 transition-all ${
+          collapsed ? "w-[74px]" : "w-[248px]"
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-hair px-3 py-3.5">
+          {collapsed ? <BrandMark className="mx-auto h-8 w-8" priority /> : <BrandLogo className="h-7" priority />}
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-control border border-hair bg-card text-muted hover:border-line hover:text-ink"
+          >
+            {collapsed ? (
+              <PanelLeftOpen size={14} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={14} aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        {!collapsed && status.shops.length > 0 && (
+          <div className="border-b border-hair px-3 py-3">
+            <label htmlFor="sidebar-shop-switcher" className="mono-head mb-1 block">
+              Active Shop
+            </label>
+            <select
+              id="sidebar-shop-switcher"
+              value={activeShop?.id ?? ""}
+              onChange={(e) => onSelectShop(e.target.value)}
+              className="min-h-[38px] w-full rounded-control border border-line bg-card px-2.5 text-xs font-bold text-ink shadow-hard-xs"
+            >
+              {status.shops.map((shop) => (
+                <option key={shop.id} value={shop.id}>
+                  {shop.shop_name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <nav aria-label="Studio navigation" className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                title={collapsed ? item.label : undefined}
+                className={({ isActive }) =>
+                  `flex min-h-[40px] items-center gap-2.5 rounded-control border px-2.5 text-xs font-bold transition ${
+                    isActive
+                      ? "border-line bg-accent text-accent-on shadow-hard-xs"
+                      : "border-transparent text-ink hover:border-hair hover:bg-card"
+                  } ${collapsed ? "justify-center px-0" : ""}`
+                }
+              >
+                <Icon size={16} className="shrink-0" aria-hidden="true" />
+                {!collapsed && <span className="truncate">{item.label}</span>}
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        <div className="space-y-2 border-t border-hair p-3">
+          <button
+            type="button"
+            onClick={onOpenQueue}
+            className={`btn-secondary min-h-[36px] w-full px-2.5 text-xs ${
+              collapsed ? "justify-center px-0" : "justify-between"
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <ListChecks size={14} aria-hidden="true" />
+              {!collapsed && <span>Queue</span>}
+            </span>
+            {!collapsed && (
+              <span
+                className={`rounded-full border border-line px-1.5 font-mono text-[10px] font-bold ${
+                  queuedTasks > 0 ? "bg-accent text-accent-on" : "bg-bg-2 text-muted"
+                }`}
+              >
+                {queuedTasks}
+              </span>
+            )}
+          </button>
+
+          <div
+            className={`flex items-center gap-2 rounded-control border border-hair bg-card px-2.5 py-2 text-[11px] ${
+              collapsed ? "justify-center px-1" : ""
+            }`}
+            title={
+              status.agentConnected
+                ? "AI agent connected via MCP"
+                : "No recent AI agent heartbeat"
+            }
+          >
+            <span
+              className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                status.agentConnected ? "bg-live" : "bg-muted"
+              }`}
+            />
+            {!collapsed && (
+              <div className="min-w-0 leading-tight">
+                <div className="truncate font-bold text-ink">
+                  {status.agentConnected ? "Agent Connected" : "Agent Idle"}
+                </div>
+                <div className="truncate font-mono text-[10px] text-muted">
+                  {sseConnected ? "Live sync on" : "Reconnecting…"}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {!collapsed && (
+            <div className="flex items-center gap-1.5 px-1 font-mono text-[10px] text-muted">
+              <HardDrive size={11} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">Local only · Zero telemetry</span>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <main className="flex min-w-0 flex-1 flex-col">{children}</main>
+    </div>
+  );
+}

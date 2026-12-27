@@ -1,0 +1,85 @@
+/* Open Etsy Studio design tokens
+ * Light-only "Marketplace Orange" (#F1641E) for calm, high-contrast readability.
+ */
+
+:root,
+:root[data-theme="light"] {
+  /* Surfaces */
+  --bg: #F7F3EC;
+  --bg-2: #EFE9DE;
+  --card: #FFFFFF;
+  --card-rgb: 255 255 255;
+  /* Ink */
+  --ink: #18181B;
+  --ink-rgb: 24 24 27;
+  --muted: #5B5750;
+  --line: #18181B;
+  --hair: #E4DCCD;
+  --hair-rgb: 228 220 205;
+  --shadow: #18181B;
+  /* Brand */
+  --accent: #F1641E;
+  --accent-rgb: 241 100 30;
+  --accent-text: #B23E05;
+  --accent-soft: #FDE6D8;
+  --accent-soft-rgb: 253 230 216;
+  --on-accent: #18181B;
+  /* Status (bg / fg pairs) */
+  --ok-bg: #DDF1E4;
+  --ok-fg: #14532D;
+  --warn-bg: #FBEFC9;
+  --warn-fg: #713F12;
+  --info-bg: #E0E8FD;
+  --info-fg: #1E3A8A;
+  --danger-bg: #FDE3E1;
+  --danger-fg: #7F1D1D;
+  --live-dot: #22A05A;
+}
+
+:root {
+  /* Type */
+  --font-display: 'Space Grotesk', system-ui, sans-serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --text-xs: 11px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 16px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 32px;
+  --text-3xl: 40px;
+
+  /* Shape */
+  --border: 2px;
+  --border-chip: 1.5px;
+  --radius-card: 14px;
+  --radius-control: 10px;
+  --radius-sm: 8px;
+  --radius-pill: 999px;
+
+  /* Hard offset shadows */
+  --shadow-sm: 2px 2px 0 var(--shadow);
+  --shadow-md: 3px 3px 0 var(--shadow);
+  --shadow-lg: 5px 5px 0 var(--shadow);
+  --shadow-accent: 3px 3px 0 var(--accent);
+
+  /* Layout */
+  --sidebar-w: 248px;
+  --rail-w: 72px;
+  --control-h: 44px;
+
+  /* Motion */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-quick: cubic-bezier(0.4, 0, 1, 1);
+  --dur-fast: 130ms;
+  --dur-mid: 220ms;
+  --dur-panel: 260ms;
+}
+
+.brand-logo-dark {
+  display: none !important;
+}
+.brand-logo-light {
+  display: inline-block !important;
+}

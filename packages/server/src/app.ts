@@ -1,0 +1,1836 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { streamSSE } from "hono/streaming";
+import JSZip from "jszip";
+import { z, ZodError } from "zod";
+import {
+  approveDraft,
+  buildExportRows,
+  buildProductContactSheet,
+  bulkDeleteForever,
+  bulkSetListed,
+  bulkSetTrashed,
+  cancelAllQueuedTasks,
+  cleanFileName,
+  clearTaskHistory,
+  cloneProductToShop,
+  closeStudioDb,
+  ConflictError,
+  copyShopSceneSlots,
+  createAssetStore,
+  createProduct,
+  createShop,
+  deleteProductForever,
+  deleteSceneVariant,
+  deleteShop,
+  DraftValidationError,
+  enqueueTasks,
+  ForbiddenError,
+  galleryFileName,
+  getActiveShop,
+  getActiveShopId,
+  getAgentHeartbeat,
+  getDraft,
+  getOrCreatePairingToken,
+  getProductDetail,
+  getSceneVariant,
+  HEIC_UPLOAD_MESSAGE,
+  isAgentConnected,
+  isSetupCompleted,
+  listProducts,
+  listShops,
+  listTasks,
+  markSetupCompleted,
+  MAX_UPLOAD_BYTES,
+  mimeTypeForFormat,
+  normalizeImageUrl,
+  NotFoundError,
+  nowIso,
+  openStudioDb,
+  orderGalleryPhotos,
+  OVERSIZE_UPLOAD_MESSAGE,
+  reorderScenes,
+  requireShop,
+  resetBuilt,
+  resolveDataDir,
+  safeJsonParse,
+  sanitizeImageBuffer,
+  saveDraft,
+  saveAgentHeartbeat,
+  savePromptPack,
+  saveSceneVariant,
+  setActiveShopId,
+  sniffImageType,
+  UnauthorizedError,
+  UnsupportedImageSourceError,
+  updateDraft,
+  updateProduct,
+  updateSceneVariant,
+  updateShop,
+  ValidationError,
+  type AssetStore,
+  type CreateProductImageInput,
+  type ImageRole,
+  type ProductSourceKind,
+  type ProductStatus,
+  type SceneSlotConfig,
+  type StudioDb,
+  type TaskKind,
+  type TaskStatus,
+} from "@open-etsy-studio/core";
+import { SSE_KEEPALIVE_INTERVAL_MS, StudioSseBus } from "./sse.js";
+
+const DEFAULT_WEB_DIST_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../web/dist"
+);
+
+const DEFAULT_VERSION = "0.1.0";
+
+export interface CreateStudioAppOptions {
+  dataDir: string;
+  db?: StudioDb;
+  assetStore?: AssetStore;
+  webDistDir?: string;
+  port?: number;
+  host?: string;
+  internalToken?: string;
+  version?: string;
+  sseBus?: StudioSseBus;
+}
+
+export interface StudioAppContext {
+  app: Hono;
+  db: StudioDb;
+  assetStore: AssetStore;
+  sseBus: StudioSseBus;
+  internalToken: string;
+  dataDir: string;
+  port: number;
+  setBoundAddress: (host: string, port: number) => void;
+  close: () => void;
+}
+
+const MIME_BY_EXT: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".avif": "image/avif",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+  ".txt": "text/plain; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+};
+
+const ASSET_CONTENT_TYPES: Readonly<Record<string, string>> = {
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".avif": "image/avif",
+  ".svg": "image/svg+xml",
+  ".json": "application/json; charset=utf-8",
+};
+
+function tokensMatch(provided: string | undefined, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isAllowedCorsOrigin(origin: string): boolean {
+  if (!origin) return false;
+  if (origin.startsWith("chrome-extension://")) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function extractRawPathname(rawUrl: string): string {
+  const withoutOrigin = rawUrl.replace(/^https?:\/\/[^/?#]+/i, "");
+  const queryIdx = withoutOrigin.search(/[?#]/);
+  return queryIdx === -1 ? withoutOrigin : withoutOrigin.slice(0, queryIdx);
+}
+
+function isUploadedFile(entry: unknown): entry is File {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    "arrayBuffer" in entry &&
+    typeof (entry as File).arrayBuffer === "function" &&
+    "size" in entry &&
+    typeof (entry as File).size === "number"
+  );
+}
+
+async function readMultipartFiles(formData: FormData): Promise<File[]> {
+  const files = formData.getAll("files").filter(isUploadedFile);
+  const fallback =
+    files.length > 0 ? files : formData.getAll("file").filter(isUploadedFile);
+  const nonEmpty = fallback.filter((f) => f.size > 0);
+  for (const file of nonEmpty) {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      throw new ValidationError(OVERSIZE_UPLOAD_MESSAGE);
+    }
+  }
+  return nonEmpty;
+}
+
+function getFormString(formData: FormData, key: string): string | undefined {
+  const val = formData.get(key);
+  if (typeof val !== "string") return undefined;
+  return val;
+}
+
+function parseSizingIndexes(raw: string | undefined): number[] {
+  if (!raw || !raw.trim()) return [];
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("[")) {
+    const parsed = safeJsonParse<unknown>(trimmed, []);
+    if (Array.isArray(parsed)) {
+      return parsed
+        .map((v) => Number(v))
+        .filter((n) => Number.isInteger(n) && n >= 0);
+    }
+    return [];
+  }
+  return trimmed
+    .split(",")
+    .map((part) => Number(part.trim()))
+    .filter((n) => Number.isInteger(n) && n >= 0);
+}
+
+function decodeImageDataUrl(dataUrl: string): Buffer {
+  const match = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/i.exec(dataUrl.trim());
+  if (!match) {
+    throw new ValidationError("Invalid image dataUrl");
+  }
+  const mime = (match[1] ?? "").toLowerCase();
+  if (mime && !mime.startsWith("image/")) {
+    throw new ValidationError("dataUrl must contain an image MIME type");
+  }
+  const isBase64 = Boolean(match[2]);
+  const payload = match[3] ?? "";
+  const buffer = isBase64
+    ? Buffer.from(payload, "base64")
+    : Buffer.from(decodeURIComponent(payload), "utf8");
+  if (buffer.length === 0) {
+    throw new ValidationError("Image dataUrl is empty");
+  }
+  if (buffer.length > MAX_UPLOAD_BYTES) {
+    throw new ValidationError(OVERSIZE_UPLOAD_MESSAGE);
+  }
+  return buffer;
+}
+
+function parseOptionalMarkup(
+  raw: number | string | null | undefined
+): number | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw === "number") return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new ValidationError("Pricing markup multiplier must be a positive number");
+  }
+  return parsed;
+}
+
+function parseOptionalSceneSlots(
+  sceneSlots: unknown,
+  sceneSlotsJson: string | undefined
+): SceneSlotConfig[] | undefined {
+  if (Array.isArray(sceneSlots)) {
+    return sceneSlots as SceneSlotConfig[];
+  }
+  if (typeof sceneSlotsJson === "string" && sceneSlotsJson.trim()) {
+    const parsed = safeJsonParse<unknown>(sceneSlotsJson, null);
+    if (!Array.isArray(parsed)) {
+      throw new ValidationError("scene_slots_json must be a JSON array");
+    }
+    return parsed as SceneSlotConfig[];
+  }
+  return undefined;
+}
+
+function parseOptionalStringArray(
+  arr: string[] | undefined,
+  jsonStr: string | undefined
+): string[] | undefined {
+  if (Array.isArray(arr)) return arr;
+  if (typeof jsonStr === "string" && jsonStr.trim()) {
+    const parsed = safeJsonParse<unknown>(jsonStr, null);
+    if (!Array.isArray(parsed)) {
+      throw new ValidationError("sizing_image_ids_json must be a JSON array");
+    }
+    return parsed.map((v) => String(v));
+  }
+  return undefined;
+}
+
+function normalizePriceField(
+  value: string | number | null | undefined
+): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const text = String(value).trim();
+  return text || null;
+}
+
+function safeFileSlug(raw: string): string {
+  return (
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "listing"
+  );
+}
+
+function extFromAssetPath(localPath: string): string {
+  const ext = localPath.split(".").pop()?.toLowerCase();
+  if (ext === "png" || ext === "webp" || ext === "jpg" || ext === "jpeg") {
+    return ext === "jpeg" ? "jpg" : ext;
+  }
+  return "jpg";
+}
+
+function isInsideDir(rootDir: string, candidate: string): boolean {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedCandidate = path.resolve(candidate);
+  return (
+    resolvedCandidate === resolvedRoot ||
+    resolvedCandidate.startsWith(resolvedRoot + path.sep)
+  );
+}
+
+const setupCompleteSchema = z.object({
+  shopId: z.string().min(1).optional().nullable(),
+});
+
+const notifySchema = z.object({
+  type: z.string().min(1),
+  shopId: z.string().optional().nullable(),
+  productId: z.string().optional().nullable(),
+  taskId: z.string().optional().nullable(),
+  message: z.string().optional(),
+  payload: z.record(z.unknown()).optional(),
+});
+
+const heartbeatSchema = z.object({
+  agentName: z.string().min(1),
+  capabilities: z.array(z.string()).optional(),
+  version: z.string().optional().nullable(),
+  note: z.string().optional().nullable(),
+});
+
+const shopBaseSchema = {
+  niche: z.string().optional(),
+  voice: z.string().optional(),
+  brand_profile: z.string().optional(),
+  seo_rules: z.string().optional(),
+  formatting_rules: z.string().optional(),
+  description_structure: z.string().optional(),
+  banned_language: z.string().optional(),
+  policy_footer: z.string().optional(),
+  scene_design_theme: z.string().optional(),
+  scene_slots: z.array(z.record(z.unknown())).optional(),
+  scene_slots_json: z.string().optional(),
+  pricing_markup_multiplier: z.union([z.number(), z.string(), z.null()]).optional(),
+  pricing_rounding: z.string().optional().nullable(),
+};
+
+const createShopSchema = z.object({
+  shop_name: z.string().min(1),
+  setActive: z.boolean().optional(),
+  ...shopBaseSchema,
+});
+
+const updateShopSchema = z.object({
+  shop_name: z.string().min(1).optional(),
+  ...shopBaseSchema,
+});
+
+const copySlotsSchema = z.object({
+  sourceShopId: z.string().min(1),
+});
+
+const jsonProductImageSchema = z.object({
+  url: z.string().optional(),
+  remote_url: z.string().optional(),
+  dataUrl: z.string().optional(),
+  filename: z.string().optional(),
+  role: z.enum(["main", "description", "variation"]).optional(),
+  variation_name: z.string().optional().nullable(),
+  isSizing: z.boolean().optional(),
+  sort_index: z.number().int().min(0).optional(),
+});
+
+const createProductJsonSchema = z.object({
+  shopId: z.string().optional(),
+  itemNumber: z.number().int().positive().optional().nullable(),
+  sourceKind: z.enum(["aliexpress", "universal", "manual", "clone"]).optional(),
+  sourceUrl: z.string().optional(),
+  source_url: z.string().optional(),
+  title: z.string().optional(),
+  descriptionText: z.string().optional(),
+  description_text: z.string().optional(),
+  notes: z.string().optional(),
+  aliexpressPrice: z.union([z.string(), z.number(), z.null()]).optional(),
+  aliexpress_price: z.union([z.string(), z.number(), z.null()]).optional(),
+  quotationPrice: z.union([z.string(), z.number(), z.null()]).optional(),
+  quotation_price: z.union([z.string(), z.number(), z.null()]).optional(),
+  customListingPrice: z.union([z.string(), z.number(), z.null()]).optional(),
+  custom_listing_price: z.union([z.string(), z.number(), z.null()]).optional(),
+  sizingImageIds: z.array(z.string()).optional(),
+  sizing_image_ids: z.array(z.string()).optional(),
+  sizingIndexes: z.array(z.number().int().min(0)).optional(),
+  images: z.array(jsonProductImageSchema).optional(),
+  autoQueueTask: z.union([z.boolean(), z.string()]).optional(),
+});
+
+const updateProductSchema = z.object({
+  title: z.string().optional(),
+  description_text: z.string().optional(),
+  notes: z.string().optional(),
+  source_url: z.string().optional(),
+  aliexpress_price: z.union([z.string(), z.number(), z.null()]).optional(),
+  quotation_price: z.union([z.string(), z.number(), z.null()]).optional(),
+  custom_listing_price: z.union([z.string(), z.number(), z.null()]).optional(),
+  status: z.enum(["draft", "approved", "published"]).optional(),
+  reference_image_id: z.string().nullable().optional(),
+  sizing_image_ids: z.array(z.string()).optional(),
+  sizing_image_ids_json: z.string().optional(),
+  edited_photos_ready: z.union([z.boolean(), z.number()]).optional(),
+  trashed_at: z.string().nullable().optional(),
+  trashed: z.boolean().optional(),
+});
+
+const bulkListedSchema = z.object({
+  productIds: z.array(z.string()),
+  listed: z.boolean(),
+});
+
+const bulkTrashSchema = z.object({
+  productIds: z.array(z.string()),
+  trashed: z.boolean(),
+});
+
+const bulkDeleteSchema = z.object({
+  productIds: z.array(z.string()),
+});
+
+const resetBuiltSchema = z.object({
+  shopId: z.string().optional(),
+  productIds: z.array(z.string()).optional(),
+});
+
+const cloneToShopSchema = z.object({
+  targetShopId: z.string().min(1),
+});
+
+const exportListingDataSchema = z.object({
+  productIds: z.array(z.string()),
+});
+
+const createDraftSchema = z.object({
+  title: z.string().min(1),
+  description: z.string().min(1),
+  tags: z.array(z.string()).default([]),
+  category: z.string().default(""),
+  evidenceCount: z.number().int().min(0).optional(),
+  created_by: z.string().optional(),
+  createdBy: z.string().optional(),
+  reviewStatus: z.enum(["needs_review", "approved", "rejected"]).optional(),
+});
+
+const updateDraftSchema = z.object({
+  title: z.string().optional(),
+  description: z.string().optional(),
+  tags: z.array(z.string()).optional(),
+  category: z.string().optional(),
+  evidenceCount: z.number().int().min(0).optional(),
+  reviewStatus: z.enum(["needs_review", "approved", "rejected"]).optional(),
+});
+
+const updateSceneSchema = z.object({
+  preset_key: z.string().nullable().optional(),
+  prompt: z.string().optional(),
+  approved: z.boolean().optional(),
+  position: z.number().int().min(1).nullable().optional(),
+  alt_text: z.string().nullable().optional(),
+});
+
+const reorderScenesSchema = z.object({
+  orderedIds: z.array(z.string()),
+});
+
+const promptPackSchema = z.object({
+  mode: z.string().optional(),
+  flow_reference_image_id: z.string().nullable().optional(),
+  flowReferenceImageId: z.string().nullable().optional(),
+  prompts: z.union([z.record(z.unknown()), z.array(z.unknown())]),
+});
+
+const enqueueTasksSchema = z.object({
+  shopId: z.string().min(1),
+  productIds: z.array(z.string()).optional(),
+  productId: z.string().nullable().optional(),
+  kind: z.string().min(1),
+  payload: z.record(z.unknown()).optional(),
+  progressMessage: z.string().optional(),
+});
+
+const cancelTasksSchema = z.object({
+  shopId: z.string().optional(),
+});
+
+const extensionIngestSchema = z.object({
+  shopId: z.string().optional(),
+  sourceUrl: z.string().optional().default(""),
+  title: z.string().optional().default("Clipped Product"),
+  descriptionText: z.string().optional().default(""),
+  price: z.union([z.string(), z.number(), z.null()]).optional(),
+  notes: z.string().optional().default(""),
+  images: z
+    .array(
+      z.object({
+        url: z.string().optional(),
+        dataUrl: z.string().optional(),
+        filename: z.string().optional(),
+        role: z.enum(["main", "description", "variation"]).optional().default("main"),
+        isSizing: z.boolean().optional(),
+        variation_name: z.string().optional().nullable(),
+      })
+    )
+    .optional()
+    .default([]),
+  variants: z
+    .array(
+      z.object({
+        url: z.string().optional(),
+        dataUrl: z.string().optional(),
+        name: z.string().optional().default(""),
+      })
+    )
+    .optional()
+    .default([]),
+  autoQueueTask: z.union([z.boolean(), z.string()]).optional().default(false),
+});
+
+export function createStudioApp(options: CreateStudioAppOptions): StudioAppContext {
+  const dataDir = resolveDataDir(options.dataDir);
+  const ownsDb = !options.db;
+  const db = options.db ?? openStudioDb({ dataDir });
+  const assetStore = options.assetStore ?? createAssetStore(dataDir);
+  const ownsSseBus = !options.sseBus;
+  const sseBus = options.sseBus ?? new StudioSseBus();
+  const webDistDir = options.webDistDir
+    ? path.resolve(options.webDistDir)
+    : DEFAULT_WEB_DIST_DIR;
+  let runtimePort = options.port ?? 4321;
+  const host = options.host ?? "127.0.0.1";
+  const initialServerHost =
+    host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  let runtimeServerUrl = `http://${initialServerHost}:${runtimePort}`;
+  const setBoundAddress = (boundHost: string, boundPort: number) => {
+    runtimePort = boundPort;
+    const h =
+      boundHost === "0.0.0.0" || boundHost === "::" ? "127.0.0.1" : boundHost;
+    runtimeServerUrl = `http://${h}:${boundPort}`;
+  };
+  const version = options.version ?? DEFAULT_VERSION;
+  const internalToken = options.internalToken?.trim() || getOrCreatePairingToken(db);
+
+  const app = new Hono();
+
+  app.onError((err, c) => {
+    if (err instanceof NotFoundError) {
+      return c.json({ error: err.message }, 404);
+    }
+    if (err instanceof UnauthorizedError) {
+      return c.json({ error: err.message }, 401);
+    }
+    if (err instanceof ForbiddenError) {
+      return c.json({ error: err.message }, 403);
+    }
+    if (err instanceof ConflictError) {
+      return c.json({ error: err.message }, 409);
+    }
+    if (
+      err instanceof UnsupportedImageSourceError ||
+      err instanceof ValidationError ||
+      err instanceof DraftValidationError
+    ) {
+      return c.json({ error: err.message }, 400);
+    }
+    if (err instanceof ZodError) {
+      const msg = err.issues
+        .map((i) => (i.path.length ? `${i.path.join(".")}: ${i.message}` : i.message))
+        .join("; ");
+      return c.json({ error: msg || "Invalid request payload", issues: err.issues }, 400);
+    }
+    if (err instanceof SyntaxError) {
+      return c.json({ error: "Invalid JSON request body" }, 400);
+    }
+    const message = err instanceof Error ? err.message : "Internal server error";
+    return c.json({ error: message }, 500);
+  });
+
+  app.use(
+    "/api/*",
+    cors({
+      origin: (origin) => (isAllowedCorsOrigin(origin) ? origin : null),
+      allowHeaders: ["Content-Type", "X-Studio-Token", "Accept"],
+      allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      credentials: true,
+    })
+  );
+
+  // ------------------------------------------------------------------
+  // Health, Status, Setup & Live SSE
+  // ------------------------------------------------------------------
+
+  app.get("/api/health", (c) => {
+    return c.json({ ok: true, version, port: runtimePort, dataDir });
+  });
+
+  app.get("/api/status", (c) => {
+    const shops = listShops(db);
+    const activeShopId = getActiveShopId(db) ?? shops[0]?.id ?? null;
+    const heartbeat = getAgentHeartbeat(db);
+    const productsCount = (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM products WHERE trashed_at IS NULL")
+        .get() as { cnt: number }
+    ).cnt;
+    const draftsCount = (
+      db.prepare("SELECT COUNT(*) AS cnt FROM listing_drafts").get() as {
+        cnt: number;
+      }
+    ).cnt;
+    const scenesCount = (
+      db.prepare("SELECT COUNT(*) AS cnt FROM scene_variants").get() as {
+        cnt: number;
+      }
+    ).cnt;
+    const queuedTasksCount = (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM agent_tasks WHERE status = 'queued'")
+        .get() as { cnt: number }
+    ).cnt;
+
+    return c.json({
+      ok: true,
+      setupCompleted: isSetupCompleted(db),
+      activeShopId,
+      shops,
+      agentConnected: isAgentConnected(db),
+      lastAgentHeartbeat: heartbeat?.lastSeenAt ?? null,
+      agentHeartbeat: heartbeat,
+      localToken: getOrCreatePairingToken(db),
+      dataDir,
+      serverUrl: runtimeServerUrl,
+      stats: {
+        products: productsCount,
+        drafts: draftsCount,
+        scenes: scenesCount,
+        queuedTasks: queuedTasksCount,
+      },
+    });
+  });
+
+  app.post("/api/setup/complete", async (c) => {
+    const raw = await c.req.text();
+    const body = raw.trim() ? setupCompleteSchema.parse(JSON.parse(raw)) : {};
+    if (body.shopId) {
+      requireShop(db, body.shopId);
+      setActiveShopId(db, body.shopId);
+    }
+    markSetupCompleted(db, true);
+    sseBus.broadcast({
+      type: "setup.completed",
+      shopId: body.shopId ?? getActiveShopId(db),
+    });
+    return c.json({ ok: true, setupCompleted: true });
+  });
+
+  app.get("/api/events", (c) => {
+    return streamSSE(c, async (stream) => {
+      let closed = false;
+      let resolveDone: (() => void) | null = null;
+      const donePromise = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(keepAlive);
+        unsubscribe();
+        unsubscribeClose();
+        resolveDone?.();
+      };
+
+      const sendPayload = (payload: unknown) => {
+        if (closed) return;
+        void stream.writeSSE({ data: JSON.stringify(payload) }).catch(() => {
+          finish();
+        });
+      };
+
+      const unsubscribe = sseBus.subscribe((event) => {
+        sendPayload(event);
+      });
+      const unsubscribeClose = sseBus.onClose(() => {
+        finish();
+      });
+      const keepAlive = setInterval(() => {
+        if (closed) return;
+        void stream.write(": keep-alive\n\n").catch(() => {
+          finish();
+        });
+      }, SSE_KEEPALIVE_INTERVAL_MS);
+      keepAlive.unref?.();
+
+      stream.onAbort(finish);
+
+      const now = nowIso();
+      await stream.writeSSE({
+        data: JSON.stringify({ type: "connected", ts: now, timestamp: now }),
+      });
+
+      await donePromise;
+    });
+  });
+
+  app.post("/api/internal/notify", async (c) => {
+    const token = c.req.header("X-Studio-Token");
+    if (!tokensMatch(token, internalToken)) {
+      throw new UnauthorizedError("Invalid or missing X-Studio-Token");
+    }
+    const body = notifySchema.parse(await c.req.json());
+    sseBus.broadcast(body);
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/agent/heartbeat", async (c) => {
+    const body = heartbeatSchema.parse(await c.req.json());
+    const heartbeat = saveAgentHeartbeat(db, {
+      agentName: body.agentName,
+      capabilities: body.capabilities,
+      version: body.version ?? null,
+      note: body.note ?? null,
+    });
+    sseBus.broadcast({
+      type: "agent.heartbeat",
+      payload: {
+        agentName: heartbeat.agentName,
+        capabilities: heartbeat.capabilities ?? [],
+      },
+    });
+    return c.json({ ok: true, heartbeat, agentConnected: true });
+  });
+
+  // ------------------------------------------------------------------
+  // Shops
+  // ------------------------------------------------------------------
+
+  app.get("/api/shops", (c) => {
+    return c.json({ shops: listShops(db) });
+  });
+
+  app.post("/api/shops", async (c) => {
+    const body = createShopSchema.parse(await c.req.json());
+    const shop = createShop(db, {
+      shop_name: body.shop_name,
+      niche: body.niche,
+      voice: body.voice,
+      brand_profile: body.brand_profile,
+      seo_rules: body.seo_rules,
+      formatting_rules: body.formatting_rules,
+      description_structure: body.description_structure,
+      banned_language: body.banned_language,
+      policy_footer: body.policy_footer,
+      scene_design_theme: body.scene_design_theme,
+      scene_slots: parseOptionalSceneSlots(body.scene_slots, body.scene_slots_json),
+      pricing_markup_multiplier: parseOptionalMarkup(body.pricing_markup_multiplier),
+      pricing_rounding: body.pricing_rounding,
+      setActive: body.setActive,
+    });
+    sseBus.broadcast({ type: "shop.updated", shopId: shop.id });
+    return c.json({ shop }, 201);
+  });
+
+  app.patch("/api/shops/:shopId", async (c) => {
+    const shopId = c.req.param("shopId");
+    const body = updateShopSchema.parse(await c.req.json());
+    const shop = updateShop(db, shopId, {
+      shop_name: body.shop_name,
+      niche: body.niche,
+      voice: body.voice,
+      brand_profile: body.brand_profile,
+      seo_rules: body.seo_rules,
+      formatting_rules: body.formatting_rules,
+      description_structure: body.description_structure,
+      banned_language: body.banned_language,
+      policy_footer: body.policy_footer,
+      scene_design_theme: body.scene_design_theme,
+      scene_slots: parseOptionalSceneSlots(body.scene_slots, body.scene_slots_json),
+      pricing_markup_multiplier: parseOptionalMarkup(body.pricing_markup_multiplier),
+      pricing_rounding: body.pricing_rounding,
+    });
+    sseBus.broadcast({ type: "shop.updated", shopId: shop.id });
+    return c.json({ shop });
+  });
+
+  app.post("/api/shops/:shopId/activate", (c) => {
+    const shopId = c.req.param("shopId");
+    const shop = requireShop(db, shopId);
+    setActiveShopId(db, shop.id);
+    sseBus.broadcast({ type: "shop.updated", shopId: shop.id });
+    return c.json({ ok: true, activeShopId: shop.id, shop });
+  });
+
+  app.delete("/api/shops/:shopId", (c) => {
+    const shopId = c.req.param("shopId");
+    const { deleted } = deleteShop(db, shopId, { assetStore });
+    if (!deleted) throw new NotFoundError("Shop");
+    sseBus.broadcast({ type: "shop.updated", shopId });
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/shops/:shopId/copy-slots", async (c) => {
+    const targetShopId = c.req.param("shopId");
+    const body = copySlotsSchema.parse(await c.req.json());
+    const shop = copyShopSceneSlots(db, body.sourceShopId, targetShopId);
+    sseBus.broadcast({ type: "shop.updated", shopId: shop.id });
+    return c.json({ shop });
+  });
+
+  // ------------------------------------------------------------------
+  // Products (static bulk routes registered before :productId)
+  // ------------------------------------------------------------------
+
+  app.get("/api/products", (c) => {
+    const requestedShopId = c.req.query("shopId")?.trim();
+    const shopId = requestedShopId || getActiveShop(db)?.id || null;
+    if (!shopId) {
+      return c.json({
+        products: [],
+        counts: { all: 0, draft: 0, approved: 0, published: 0, trashed: 0 },
+        nextItemNumber: 1,
+      });
+    }
+    const rawStatus = c.req.query("status")?.trim() || "all";
+    const allowedStatuses = new Set([
+      "all",
+      "draft",
+      "approved",
+      "published",
+      "trashed",
+    ]);
+    const status = (
+      allowedStatuses.has(rawStatus) ? rawStatus : "all"
+    ) as "all" | "draft" | "approved" | "published" | "trashed";
+    const search = c.req.query("search") ?? null;
+    const result = listProducts(db, { shopId, status, search });
+    return c.json(result);
+  });
+
+  app.post("/api/products", async (c) => {
+    const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await c.req.formData();
+      const shopId =
+        getFormString(formData, "shopId")?.trim() || getActiveShop(db)?.id;
+      if (!shopId) {
+        throw new ValidationError("shopId is required");
+      }
+      requireShop(db, shopId);
+
+      const files = await readMultipartFiles(formData);
+      const imageInputs: CreateProductImageInput[] = [];
+      for (let i = 0; i < files.length; i += 1) {
+        const buffer = Buffer.from(await files[i]!.arrayBuffer());
+        imageInputs.push({
+          role: "main",
+          sort_index: i,
+          buffer,
+        });
+      }
+
+      const sizingIndexes = parseSizingIndexes(
+        getFormString(formData, "sizingIndexes")
+      );
+      const rawSourceKind = getFormString(formData, "sourceKind")?.trim();
+      const sourceKind = (
+        ["aliexpress", "universal", "manual", "clone"].includes(
+          rawSourceKind ?? ""
+        )
+          ? rawSourceKind
+          : undefined
+      ) as ProductSourceKind | undefined;
+
+      const rawAutoQueue = getFormString(formData, "autoQueueTask")?.trim();
+      const autoQueueTask: boolean | TaskKind =
+        rawAutoQueue === "true" || rawAutoQueue === "1"
+          ? true
+          : rawAutoQueue && rawAutoQueue !== "false" && rawAutoQueue !== "0"
+            ? rawAutoQueue
+            : false;
+
+      let detail = await createProduct(db, {
+        shopId,
+        sourceKind,
+        sourceUrl: getFormString(formData, "sourceUrl") ?? "",
+        title: getFormString(formData, "title") ?? "",
+        descriptionText: getFormString(formData, "descriptionText") ?? "",
+        notes: getFormString(formData, "notes") ?? "",
+        aliexpressPrice: getFormString(formData, "aliexpressPrice") ?? null,
+        quotationPrice: getFormString(formData, "quotationPrice") ?? null,
+        customListingPrice: getFormString(formData, "customListingPrice") ?? null,
+        images: imageInputs,
+        autoQueueTask,
+        assetStore,
+      });
+
+      if (sizingIndexes.length > 0) {
+        const sizingSet = new Set(sizingIndexes);
+        const sizingImageIds = detail.images
+          .filter((img) => sizingSet.has(img.sort_index))
+          .map((img) => img.id);
+        if (sizingImageIds.length > 0) {
+          updateProduct(db, detail.product.id, {
+            sizing_image_ids: sizingImageIds,
+          });
+          detail = getProductDetail(db, detail.product.id, { assetStore })!;
+        }
+      }
+
+      sseBus.broadcast({
+        type: "product.created",
+        shopId: detail.product.shop_id,
+        productId: detail.product.id,
+      });
+      return c.json(
+        {
+          product: detail.product,
+          images: detail.images,
+          taskIds: detail.tasks.map((t) => t.id),
+        },
+        201
+      );
+    }
+
+    const body = createProductJsonSchema.parse(await c.req.json());
+    const shopId = body.shopId?.trim() || getActiveShop(db)?.id;
+    if (!shopId) {
+      throw new ValidationError("shopId is required");
+    }
+    requireShop(db, shopId);
+
+    const sizingSortIndexes = new Set<number>(body.sizingIndexes ?? []);
+    const images: CreateProductImageInput[] = [];
+    for (let i = 0; i < (body.images ?? []).length; i += 1) {
+      const img = body.images![i]!;
+      const sortIndex = img.sort_index ?? i;
+      if (img.isSizing) sizingSortIndexes.add(sortIndex);
+      if (img.dataUrl) {
+        images.push({
+          role: (img.role ?? "main") as ImageRole,
+          sort_index: sortIndex,
+          variation_name: img.variation_name ?? null,
+          buffer: decodeImageDataUrl(img.dataUrl),
+        });
+      } else {
+        const rawUrl = img.remote_url ?? img.url ?? "";
+        const normalized = rawUrl ? normalizeImageUrl(rawUrl) : null;
+        if (!normalized) continue;
+        images.push({
+          role: (img.role ?? "main") as ImageRole,
+          sort_index: sortIndex,
+          variation_name: img.variation_name ?? null,
+          remote_url: normalized,
+        });
+      }
+    }
+
+    let detail = await createProduct(db, {
+      shopId,
+      itemNumber: body.itemNumber,
+      sourceKind: body.sourceKind,
+      sourceUrl: body.sourceUrl ?? body.source_url ?? "",
+      title: body.title ?? "",
+      descriptionText: body.descriptionText ?? body.description_text ?? "",
+      notes: body.notes ?? "",
+      aliexpressPrice: normalizePriceField(
+        body.aliexpressPrice ?? body.aliexpress_price
+      ),
+      quotationPrice: normalizePriceField(
+        body.quotationPrice ?? body.quotation_price
+      ),
+      customListingPrice: normalizePriceField(
+        body.customListingPrice ?? body.custom_listing_price
+      ),
+      sizingImageIds: body.sizingImageIds ?? body.sizing_image_ids,
+      images,
+      downloadRemoteImages: true,
+      autoQueueTask: body.autoQueueTask,
+      assetStore,
+    });
+
+    if (sizingSortIndexes.size > 0) {
+      const pinnedIds = detail.images
+        .filter((img) => sizingSortIndexes.has(img.sort_index))
+        .map((img) => img.id);
+      if (pinnedIds.length > 0) {
+        const merged = Array.from(
+          new Set([...detail.product.sizing_image_ids, ...pinnedIds])
+        );
+        updateProduct(db, detail.product.id, { sizing_image_ids: merged });
+        detail = getProductDetail(db, detail.product.id, { assetStore })!;
+      }
+    }
+
+    sseBus.broadcast({
+      type: "product.created",
+      shopId: detail.product.shop_id,
+      productId: detail.product.id,
+    });
+    return c.json(
+      {
+        product: detail.product,
+        images: detail.images,
+        taskIds: detail.tasks.map((t) => t.id),
+      },
+      201
+    );
+  });
+
+  app.post("/api/products/bulk-listed", async (c) => {
+    const body = bulkListedSchema.parse(await c.req.json());
+    const results = bulkSetListed(db, body.productIds, body.listed);
+    sseBus.broadcast({ type: "product.updated" });
+    return c.json({ ok: true, updated: results.length, results });
+  });
+
+  app.post("/api/products/bulk-trash", async (c) => {
+    const body = bulkTrashSchema.parse(await c.req.json());
+    const updated = bulkSetTrashed(db, body.productIds, body.trashed);
+    sseBus.broadcast({ type: "product.updated" });
+    return c.json({ ok: true, updated });
+  });
+
+  app.post("/api/products/bulk-delete", async (c) => {
+    const body = bulkDeleteSchema.parse(await c.req.json());
+    const deleted = bulkDeleteForever(db, body.productIds, { assetStore });
+    sseBus.broadcast({ type: "product.deleted" });
+    return c.json({ ok: true, deleted });
+  });
+
+  app.post("/api/products/reset-built", async (c) => {
+    const body = resetBuiltSchema.parse(await c.req.json());
+    let targetIds: string[];
+    const shopId = body.shopId?.trim() || getActiveShop(db)?.id || null;
+
+    if (body.productIds && body.productIds.length > 0) {
+      targetIds = body.productIds;
+    } else {
+      if (!shopId) {
+        throw new ValidationError("shopId or productIds is required");
+      }
+      requireShop(db, shopId);
+      const rows = db
+        .prepare(
+          `SELECT p.id FROM products p
+           WHERE p.shop_id = ? AND p.trashed_at IS NULL
+             AND (
+               p.status != 'draft'
+               OR p.edited_photos_ready = 1
+               OR EXISTS (SELECT 1 FROM listing_drafts d WHERE d.product_id = p.id)
+               OR EXISTS (SELECT 1 FROM scene_variants v WHERE v.product_id = p.id)
+               OR EXISTS (SELECT 1 FROM scene_prompt_packs pp WHERE pp.product_id = p.id)
+               OR EXISTS (SELECT 1 FROM agent_tasks t WHERE t.product_id = p.id)
+             )`
+        )
+        .all(shopId) as Array<{ id: string }>;
+      targetIds = rows.map((r) => r.id);
+    }
+
+    let resetCount = 0;
+    for (const id of targetIds) {
+      resetBuilt(db, id, { assetStore });
+      resetCount += 1;
+    }
+
+    sseBus.broadcast({ type: "product.updated", shopId });
+    return c.json({ ok: true, resetCount });
+  });
+
+  app.get("/api/products/:productId", (c) => {
+    const productId = c.req.param("productId");
+    const detail = getProductDetail(db, productId, { assetStore });
+    if (!detail) throw new NotFoundError("Product");
+    return c.json(detail);
+  });
+
+  app.patch("/api/products/:productId", async (c) => {
+    const productId = c.req.param("productId");
+    const body = updateProductSchema.parse(await c.req.json());
+    const trashedAt =
+      body.trashed !== undefined
+        ? body.trashed
+          ? nowIso()
+          : null
+        : body.trashed_at;
+    const product = updateProduct(db, productId, {
+      title: body.title,
+      description_text: body.description_text,
+      notes: body.notes,
+      source_url: body.source_url,
+      aliexpress_price: normalizePriceField(body.aliexpress_price),
+      quotation_price: normalizePriceField(body.quotation_price),
+      custom_listing_price: normalizePriceField(body.custom_listing_price),
+      status: body.status as ProductStatus | undefined,
+      reference_image_id: body.reference_image_id,
+      sizing_image_ids: parseOptionalStringArray(
+        body.sizing_image_ids,
+        body.sizing_image_ids_json
+      ),
+      edited_photos_ready:
+        body.edited_photos_ready !== undefined
+          ? Boolean(body.edited_photos_ready)
+          : undefined,
+      trashed_at: trashedAt,
+    });
+    sseBus.broadcast({
+      type: "product.updated",
+      shopId: product.shop_id,
+      productId: product.id,
+    });
+    return c.json({ product });
+  });
+
+  app.delete("/api/products/:productId", (c) => {
+    const productId = c.req.param("productId");
+    const { deleted } = deleteProductForever(db, productId, { assetStore });
+    if (!deleted) throw new NotFoundError("Product");
+    sseBus.broadcast({ type: "product.deleted", productId });
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/products/:productId/clone-to-shop", async (c) => {
+    const productId = c.req.param("productId");
+    const body = cloneToShopSchema.parse(await c.req.json());
+    const cloned = cloneProductToShop(db, productId, body.targetShopId, {
+      assetStore,
+    });
+    sseBus.broadcast({
+      type: "product.created",
+      shopId: cloned.product.shop_id,
+      productId: cloned.product.id,
+    });
+    return c.json({ product: cloned.product, images: cloned.images }, 201);
+  });
+
+  app.post("/api/products/:productId/contact-sheet", async (c) => {
+    const productId = c.req.param("productId");
+    const sheet = await buildProductContactSheet(db, productId, {
+      assetStore,
+      allowRemoteFetch: true,
+    });
+    sseBus.broadcast({ type: "product.updated", productId });
+    return c.json({
+      localPath: sheet.localPath,
+      absolutePath: sheet.absolutePath,
+      publicUrl: sheet.publicUrl,
+      tilesCount: sheet.tilesCount,
+      width: sheet.width,
+      height: sheet.height,
+      manifest: sheet.manifest,
+      sizingImages: sheet.sizingImages,
+    });
+  });
+
+  app.post("/api/export/listing-data", async (c) => {
+    const body = exportListingDataSchema.parse(await c.req.json());
+    const rows = buildExportRows(db, body.productIds);
+    return c.json({ rows });
+  });
+
+  // ------------------------------------------------------------------
+  // Drafts
+  // ------------------------------------------------------------------
+
+  app.post("/api/products/:productId/drafts", async (c) => {
+    const productId = c.req.param("productId");
+    const body = createDraftSchema.parse(await c.req.json());
+    const result = saveDraft(db, {
+      productId,
+      title: body.title,
+      description: body.description,
+      tags: body.tags,
+      category: body.category,
+      evidenceCount: body.evidenceCount,
+      createdBy: body.createdBy ?? body.created_by,
+      reviewStatus: body.reviewStatus,
+    });
+    sseBus.broadcast({
+      type: "draft.updated",
+      productId,
+      payload: { draftId: result.draft.id },
+    });
+    return c.json(result, 201);
+  });
+
+  app.patch("/api/products/:productId/drafts/:draftId", async (c) => {
+    const productId = c.req.param("productId");
+    const draftId = c.req.param("draftId");
+    const existing = getDraft(db, draftId);
+    if (!existing || existing.product_id !== productId) {
+      throw new NotFoundError("Draft");
+    }
+    const body = updateDraftSchema.parse(await c.req.json());
+    const result = updateDraft(db, draftId, {
+      title: body.title,
+      description: body.description,
+      tags: body.tags,
+      category: body.category,
+      evidenceCount: body.evidenceCount,
+      reviewStatus: body.reviewStatus,
+    });
+    sseBus.broadcast({
+      type: "draft.updated",
+      productId,
+      payload: { draftId },
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/products/:productId/drafts/:draftId/approve", (c) => {
+    const productId = c.req.param("productId");
+    const draftId = c.req.param("draftId");
+    const existing = getDraft(db, draftId);
+    if (!existing || existing.product_id !== productId) {
+      throw new NotFoundError("Draft");
+    }
+    const result = approveDraft(db, draftId);
+    const detail = getProductDetail(db, productId, { assetStore });
+    sseBus.broadcast({
+      type: "draft.approved",
+      shopId: detail?.product.shop_id ?? null,
+      productId,
+      payload: { draftId, productStatus: result.productStatus },
+    });
+    return c.json({
+      draft: result.draft,
+      productStatus: result.productStatus,
+      product: detail?.product,
+    });
+  });
+
+  // ------------------------------------------------------------------
+  // Scenes & Prompt Pack (static subpaths before :variantId)
+  // ------------------------------------------------------------------
+
+  app.post("/api/products/:productId/scenes/upload", async (c) => {
+    const productId = c.req.param("productId");
+    const formData = await c.req.formData();
+    const files = await readMultipartFiles(formData);
+    if (files.length === 0) {
+      throw new ValidationError("At least one scene image file is required");
+    }
+    const presetKey =
+      getFormString(formData, "presetKey") ??
+      getFormString(formData, "preset_key") ??
+      null;
+    const altText =
+      getFormString(formData, "altText") ??
+      getFormString(formData, "alt_text") ??
+      null;
+    const prompt = getFormString(formData, "prompt") ?? "";
+
+    const variants = [];
+    for (const file of files) {
+      const buffer = Buffer.from(await file.arrayBuffer());
+      const variant = await saveSceneVariant(db, {
+        productId,
+        buffer,
+        presetKey,
+        provider: "upload",
+        prompt,
+        approved: true,
+        altText,
+        assetStore,
+      });
+      variants.push(variant);
+    }
+
+    sseBus.broadcast({ type: "scene.updated", productId });
+    return c.json({ variants, variant: variants[0] ?? null }, 201);
+  });
+
+  app.put("/api/products/:productId/scenes/order", async (c) => {
+    const productId = c.req.param("productId");
+    const body = reorderScenesSchema.parse(await c.req.json());
+    const variants = reorderScenes(db, productId, body.orderedIds);
+    sseBus.broadcast({ type: "scene.updated", productId });
+    return c.json({ ok: true, variants });
+  });
+
+  app.get("/api/products/:productId/scenes/download", async (c) => {
+    const productId = c.req.param("productId");
+    const detail = getProductDetail(db, productId, { assetStore });
+    if (!detail) throw new NotFoundError("Product");
+
+    const ordered = orderGalleryPhotos(detail.variants);
+    const items = ordered.length > 0 ? ordered : detail.variants;
+    if (items.length === 0) {
+      throw new NotFoundError("Scenes");
+    }
+
+    const zip = new JSZip();
+    items.forEach((variant, index) => {
+      if (!assetStore.assetExists(variant.local_path)) return;
+      const bytes = assetStore.readAsset(variant.local_path);
+      const ext = extFromAssetPath(variant.local_path);
+      const position = index + 1;
+      const label =
+        variant.preset_key ?? (position === 1 ? "main" : `photo-${position}`);
+      zip.file(galleryFileName(position, label, ext), bytes);
+    });
+
+    const zipBuffer = await zip.generateAsync({
+      type: "nodebuffer",
+      compression: "DEFLATE",
+    });
+    const slug = safeFileSlug(
+      detail.latestDraft?.title || detail.product.title || detail.product.id
+    );
+    const filename = `${String(detail.product.item_number).padStart(3, "0")}-${slug}-scenes.zip`;
+
+    return new Response(new Uint8Array(zipBuffer), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Cache-Control": "no-store",
+      },
+    });
+  });
+
+  app.patch("/api/products/:productId/scenes/:variantId", async (c) => {
+    const productId = c.req.param("productId");
+    const variantId = c.req.param("variantId");
+    const existing = getSceneVariant(db, variantId);
+    if (!existing || existing.product_id !== productId) {
+      throw new NotFoundError("Scene variant");
+    }
+    const body = updateSceneSchema.parse(await c.req.json());
+    const variant = updateSceneVariant(db, variantId, body);
+    sseBus.broadcast({ type: "scene.updated", productId });
+    return c.json({ variant });
+  });
+
+  app.delete("/api/products/:productId/scenes/:variantId", (c) => {
+    const productId = c.req.param("productId");
+    const variantId = c.req.param("variantId");
+    const existing = getSceneVariant(db, variantId);
+    if (!existing || existing.product_id !== productId) {
+      throw new NotFoundError("Scene variant");
+    }
+    deleteSceneVariant(db, variantId, { assetStore });
+    sseBus.broadcast({ type: "scene.updated", productId });
+    return c.json({ ok: true });
+  });
+
+  app.put("/api/products/:productId/prompt-pack", async (c) => {
+    const productId = c.req.param("productId");
+    const body = promptPackSchema.parse(await c.req.json());
+    const promptPack = savePromptPack(db, {
+      productId,
+      mode: body.mode,
+      flowReferenceImageId:
+        body.flowReferenceImageId ?? body.flow_reference_image_id ?? null,
+      prompts: body.prompts,
+    });
+    sseBus.broadcast({ type: "scene.updated", productId });
+    return c.json({ promptPack });
+  });
+
+  // ------------------------------------------------------------------
+  // Agent Task Queue
+  // ------------------------------------------------------------------
+
+  app.get("/api/tasks", (c) => {
+    const shopId = c.req.query("shopId")?.trim() || null;
+    const rawStatus = c.req.query("status")?.trim() || null;
+    const allowedStatuses = new Set([
+      "queued",
+      "processing",
+      "completed",
+      "failed",
+      "cancelled",
+    ]);
+    const status =
+      rawStatus && allowedStatuses.has(rawStatus)
+        ? (rawStatus as TaskStatus)
+        : null;
+    return c.json({ tasks: listTasks(db, { shopId, status }) });
+  });
+
+  app.post("/api/tasks", async (c) => {
+    const body = enqueueTasksSchema.parse(await c.req.json());
+    requireShop(db, body.shopId);
+
+    const productIds =
+      body.productIds && body.productIds.length > 0
+        ? body.productIds
+        : [body.productId ?? null];
+    const tasks = enqueueTasks(
+      db,
+      productIds.map((pid) => ({
+        shopId: body.shopId,
+        productId: pid,
+        kind: body.kind as TaskKind,
+        payload: body.payload,
+        progressMessage: body.progressMessage,
+      }))
+    );
+
+    sseBus.broadcast({
+      type: "task.queued",
+      shopId: body.shopId,
+      taskId: tasks[0]?.id ?? null,
+      payload: { count: tasks.length, kind: body.kind },
+    });
+    return c.json({ tasks, queued: tasks.length }, 201);
+  });
+
+  app.post("/api/tasks/cancel-all", async (c) => {
+    const raw = await c.req.text();
+    const body = raw.trim() ? cancelTasksSchema.parse(JSON.parse(raw)) : {};
+    const cancelled = cancelAllQueuedTasks(db, body.shopId ?? null);
+    sseBus.broadcast({
+      type: "task.updated",
+      shopId: body.shopId ?? null,
+      payload: { cancelled },
+    });
+    return c.json({ ok: true, cancelled });
+  });
+
+  app.delete("/api/tasks/history", (c) => {
+    const shopId = c.req.query("shopId")?.trim() || null;
+    const deleted = clearTaskHistory(db, shopId);
+    sseBus.broadcast({
+      type: "task.updated",
+      shopId,
+      payload: { deleted },
+    });
+    return c.json({ ok: true, deleted });
+  });
+
+  // ------------------------------------------------------------------
+  // Standalone Metadata Scrubber
+  // ------------------------------------------------------------------
+
+  app.post("/api/scrubber/scrub", async (c) => {
+    const formData = await c.req.formData();
+    const files = await readMultipartFiles(formData);
+    if (files.length === 0) {
+      throw new ValidationError("At least one image file is required");
+    }
+
+    const results = [];
+    for (const file of files) {
+      const rawBuffer = Buffer.from(await file.arrayBuffer());
+      const sniffed = sniffImageType(rawBuffer);
+      if (sniffed === "image/heic") {
+        throw new ValidationError(HEIC_UPLOAD_MESSAGE);
+      }
+      if (!sniffed) {
+        throw new ValidationError(
+          "Unsupported image format. Use JPEG, PNG, WebP, AVIF, or GIF."
+        );
+      }
+
+      const { sanitized_buffer, audit } = await sanitizeImageBuffer(rawBuffer, {
+        format: "keep",
+      });
+      const removedCount = audit.markers.filter((m) => m.status !== "none").length;
+      const originalName = file.name || "image.jpg";
+
+      results.push({
+        originalName,
+        cleanName: cleanFileName(originalName, audit.output_format),
+        mimeType: mimeTypeForFormat(audit.output_format),
+        cleanBase64: sanitized_buffer.toString("base64"),
+        beforeBytes: rawBuffer.length,
+        afterBytes: sanitized_buffer.length,
+        removedCount,
+        audit: {
+          ...audit,
+          before_bytes: audit.before_size_bytes,
+          after_bytes: audit.after_size_bytes,
+          removed_count: removedCount,
+          remaining_chunks: [] as string[],
+          clean: audit.clean_verified,
+        },
+      });
+    }
+
+    return c.json({ results });
+  });
+
+  // ------------------------------------------------------------------
+  // Local Asset Serving (strict path traversal guard)
+  // ------------------------------------------------------------------
+
+  app.get("/api/assets/*", (c) => {
+    const rawPathname = extractRawPathname(c.req.raw.url);
+    const prefix = "/api/assets/";
+    const idx = rawPathname.indexOf(prefix);
+    if (idx !== 0) {
+      return c.json({ error: "Invalid asset path" }, 400);
+    }
+    const rawRel = rawPathname.slice(prefix.length);
+    if (!rawRel) {
+      return c.json({ error: "Asset path is required" }, 400);
+    }
+    if (rawRel.toLowerCase().includes("%2e%2e") || rawRel.toLowerCase().includes("%5c")) {
+      return c.json({ error: "Invalid asset path" }, 400);
+    }
+
+    let decodedRel: string;
+    try {
+      decodedRel = decodeURIComponent(rawRel);
+    } catch {
+      return c.json({ error: "Malformed asset path encoding" }, 400);
+    }
+
+    if (
+      decodedRel.includes("\0") ||
+      decodedRel.includes("\\") ||
+      decodedRel.startsWith("/") ||
+      /^[a-zA-Z]:/.test(decodedRel) ||
+      decodedRel.split("/").some((seg) => seg === ".." || seg === ".")
+    ) {
+      return c.json({ error: "Invalid asset path" }, 400);
+    }
+
+    // Also validates symlink escape via core resolveSafePath.
+    assetStore.resolvePath(decodedRel);
+    if (!assetStore.assetExists(decodedRel)) {
+      return c.json({ error: "Asset not found" }, 404);
+    }
+
+    const bytes = assetStore.readAsset(decodedRel);
+    const ext = path.extname(decodedRel).toLowerCase();
+    const contentType = ASSET_CONTENT_TYPES[ext] ?? "application/octet-stream";
+
+    return new Response(new Uint8Array(bytes), {
+      status: 200,
+      headers: {
+        "Content-Type": contentType,
+        "Cache-Control": "private, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  });
+
+  // ------------------------------------------------------------------
+  // Chrome Extension Pairing & Ingest
+  // ------------------------------------------------------------------
+
+  app.get("/api/extension/session", (c) => {
+    const activeShop = getActiveShop(db);
+    const shopProfiles = listShops(db);
+    return c.json({
+      authenticated: true,
+      localMode: true,
+      localToken: getOrCreatePairingToken(db),
+      workspace: { id: "local", name: "Local Studio" },
+      activeShop,
+      shopProfiles,
+    });
+  });
+
+  app.post("/api/extension/ingest", async (c) => {
+    const pairingToken = getOrCreatePairingToken(db);
+    const providedToken = c.req.header("X-Studio-Token");
+    if (!tokensMatch(providedToken, pairingToken)) {
+      throw new UnauthorizedError("Invalid or missing X-Studio-Token");
+    }
+
+    const body = extensionIngestSchema.parse(await c.req.json());
+    const targetShopId = body.shopId?.trim() || getActiveShop(db)?.id;
+    if (!targetShopId) {
+      throw new ValidationError("No active shop configured. Complete setup first.");
+    }
+    requireShop(db, targetShopId);
+
+    const seenUrls = new Set<string>();
+    const sizingSortIndexes = new Set<number>();
+    const preparedInputs: CreateProductImageInput[] = [];
+    let mainCount = 0;
+    let descCount = 0;
+    let varCount = 0;
+    let nextSortIndex = 0;
+
+    for (const img of body.images) {
+      const sortIndex = nextSortIndex++;
+      const role: ImageRole = img.role ?? "main";
+      if (img.dataUrl) {
+        const buffer = decodeImageDataUrl(img.dataUrl);
+        if (img.isSizing) sizingSortIndexes.add(sortIndex);
+        preparedInputs.push({
+          role,
+          sort_index: sortIndex,
+          variation_name: img.variation_name ?? null,
+          buffer,
+        });
+        if (role === "description") descCount += 1;
+        else if (role === "variation") varCount += 1;
+        else mainCount += 1;
+        continue;
+      }
+
+      const rawUrl = img.url?.trim() ?? "";
+      const normalized = rawUrl ? normalizeImageUrl(rawUrl) : null;
+      if (!normalized || seenUrls.has(normalized)) continue;
+      seenUrls.add(normalized);
+      if (img.isSizing) sizingSortIndexes.add(sortIndex);
+      preparedInputs.push({
+        role,
+        sort_index: sortIndex,
+        variation_name: img.variation_name ?? null,
+        remote_url: normalized,
+      });
+      if (role === "description") descCount += 1;
+      else if (role === "variation") varCount += 1;
+      else mainCount += 1;
+    }
+
+    for (const variant of body.variants) {
+      const sortIndex = nextSortIndex++;
+      if (variant.dataUrl) {
+        const buffer = decodeImageDataUrl(variant.dataUrl);
+        preparedInputs.push({
+          role: "variation",
+          sort_index: sortIndex,
+          variation_name: variant.name?.trim() || null,
+          buffer,
+        });
+        varCount += 1;
+        continue;
+      }
+      const rawUrl = variant.url?.trim() ?? "";
+      const normalized = rawUrl ? normalizeImageUrl(rawUrl) : null;
+      if (!normalized || seenUrls.has(normalized)) continue;
+      seenUrls.add(normalized);
+      preparedInputs.push({
+        role: "variation",
+        sort_index: sortIndex,
+        variation_name: variant.name?.trim() || null,
+        remote_url: normalized,
+      });
+      varCount += 1;
+    }
+
+    const priceStr = normalizePriceField(body.price) ?? null;
+
+    let detail = await createProduct(db, {
+      shopId: targetShopId,
+      sourceUrl: body.sourceUrl,
+      title: body.title,
+      descriptionText: body.descriptionText,
+      notes: body.notes,
+      aliexpressPrice: priceStr,
+      quotationPrice: priceStr,
+      images: preparedInputs,
+      downloadRemoteImages: true,
+      autoQueueTask: false,
+      assetStore,
+    });
+
+    if (sizingSortIndexes.size > 0) {
+      const sizingImageIds = detail.images
+        .filter((img) => sizingSortIndexes.has(img.sort_index))
+        .map((img) => img.id);
+      if (sizingImageIds.length > 0) {
+        updateProduct(db, detail.product.id, {
+          sizing_image_ids: sizingImageIds,
+        });
+        detail = getProductDetail(db, detail.product.id, { assetStore })!;
+      }
+    }
+
+    let taskIds: string[] = [];
+    if (body.autoQueueTask) {
+      const kind: TaskKind =
+        typeof body.autoQueueTask === "string"
+          ? body.autoQueueTask
+          : "copywriting.create";
+      const tasks = enqueueTasks(db, [
+        {
+          shopId: targetShopId,
+          productId: detail.product.id,
+          kind,
+          payload: { source: "extension" },
+        },
+      ]);
+      taskIds = tasks.map((t) => t.id);
+      sseBus.broadcast({
+        type: "task.queued",
+        shopId: targetShopId,
+        productId: detail.product.id,
+        taskId: taskIds[0] ?? null,
+      });
+    }
+
+    sseBus.broadcast({
+      type: "product.created",
+      shopId: targetShopId,
+      productId: detail.product.id,
+    });
+
+    return c.json(
+      {
+        ok: true,
+        product: detail.product,
+        images: detail.images,
+        taskIds,
+        itemNumber: detail.product.item_number,
+        imageCounts: {
+          main: mainCount,
+          variation: varCount,
+          description: descCount,
+        },
+      },
+      201
+    );
+  });
+
+  // Unknown API route fallback
+  app.all("/api/*", (c) => {
+    return c.json({ error: "API route not found" }, 404);
+  });
+
+  // ------------------------------------------------------------------
+  // Static Web App & SPA Fallback
+  // ------------------------------------------------------------------
+
+  app.get("*", (c) => {
+    if (!fs.existsSync(webDistDir)) {
+      return c.json(
+        { error: "Frontend build not found", webDistDir },
+        404
+      );
+    }
+
+    const rawPath = extractRawPathname(c.req.raw.url);
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      return c.json({ error: "Malformed URL path" }, 400);
+    }
+
+    if (decodedPath.includes("\0") || decodedPath.includes("\\")) {
+      return c.json({ error: "Invalid path" }, 400);
+    }
+
+    const normalized = path.posix.normalize(decodedPath);
+    const relative = normalized === "/" ? "index.html" : normalized.replace(/^\/+/, "");
+    const candidate = path.resolve(webDistDir, relative);
+
+    if (!isInsideDir(webDistDir, candidate)) {
+      return c.json({ error: "Invalid path" }, 400);
+    }
+
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      const ext = path.extname(candidate).toLowerCase();
+      const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
+      const isImmutable = relative.startsWith("assets/");
+      const bytes = fs.readFileSync(candidate);
+      return new Response(new Uint8Array(bytes), {
+        status: 200,
+        headers: {
+          "Content-Type": contentType,
+          "Cache-Control": isImmutable
+            ? "public, max-age=31536000, immutable"
+            : ext === ".html"
+              ? "no-cache"
+              : "public, max-age=3600",
+        },
+      });
+    }
+
+    // Do not fall back to index.html for missing hashed assets or explicit file extensions.
+    const ext = path.extname(relative).toLowerCase();
+    if (relative.startsWith("assets/") || (ext && ext !== ".html")) {
+      return c.json({ error: "Not found" }, 404);
+    }
+
+    const indexPath = path.join(webDistDir, "index.html");
+    if (!fs.existsSync(indexPath)) {
+      return c.json({ error: "Frontend index.html not found" }, 404);
+    }
+    const html = fs.readFileSync(indexPath);
+    return new Response(new Uint8Array(html), {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-cache",
+      },
+    });
+  });
+
+  const close = () => {
+    if (ownsSseBus) sseBus.close();
+    if (ownsDb) closeStudioDb(db);
+  };
+
+  return {
+    app,
+    db,
+    assetStore,
+    sseBus,
+    internalToken,
+    dataDir,
+    get port() {
+      return runtimePort;
+    },
+    setBoundAddress,
+    close,
+  };
+}

@@ -1,0 +1,244 @@
+import { useEffect, useState } from "react";
+import { CheckCircle2, Clock, Loader2, Trash2, X, XCircle } from "lucide-react";
+import { studioApi } from "../lib/api";
+import type { AgentTaskRecord } from "../lib/types";
+import { ConfirmDialog } from "./ConfirmDialog";
+
+export interface AgentQueueDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  shopId: string | null;
+  agentConnected: boolean;
+  refreshToken: number;
+  onTasksChanged?: () => void;
+}
+
+const KIND_LABELS: Record<string, string> = {
+  "copywriting.create": "Write Etsy Copy",
+  "copywriting.tweak": "Revise Copy",
+  "scene.generate": "Generate Scenes",
+  "scene.prompts": "Write I2I Prompts",
+  "listing.audit": "SEO Audit",
+  "listing.full": "Copy + Scenes",
+};
+
+function taskBadge(status: string) {
+  switch (status) {
+    case "completed":
+      return { className: "bg-ok-bg text-ok-fg", label: "Completed" };
+    case "processing":
+      return { className: "bg-info-bg text-info-fg", label: "Working" };
+    case "failed":
+      return { className: "bg-danger-bg text-danger-fg", label: "Failed" };
+    case "cancelled":
+      return { className: "bg-bg-2 text-muted", label: "Cancelled" };
+    default:
+      return { className: "bg-warn-bg text-warn-fg", label: "Queued" };
+  }
+}
+
+export function AgentQueueDrawer({
+  open,
+  onClose,
+  shopId,
+  agentConnected,
+  refreshToken,
+  onTasksChanged,
+}: AgentQueueDrawerProps) {
+  const [tasks, setTasks] = useState<AgentTaskRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<"cancel" | "clear" | null>(null);
+  const [confirmMode, setConfirmMode] = useState<"cancel" | "clear" | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setLoading(true);
+    setError(null);
+    studioApi
+      .listTasks({ shopId })
+      .then((items) => {
+        if (active) setTasks(items);
+      })
+      .catch((err: unknown) => {
+        if (active) setError(err instanceof Error ? err.message : "Could not load queue");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, shopId, refreshToken]);
+
+  if (!open) return null;
+
+  const queuedCount = tasks.filter((t) => t.status === "queued").length;
+  const finishedCount = tasks.filter((t) =>
+    ["completed", "failed", "cancelled"].includes(t.status),
+  ).length;
+
+  const handleConfirm = async () => {
+    const mode = confirmMode;
+    if (!mode) return;
+    setPendingAction(mode);
+    setError(null);
+    try {
+      if (mode === "cancel") {
+        await studioApi.cancelAllTasks(shopId ?? undefined);
+      } else {
+        await studioApi.clearTaskHistory(shopId ?? undefined);
+      }
+      const next = await studioApi.listTasks({ shopId });
+      setTasks(next);
+      onTasksChanged?.();
+      setConfirmMode(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Queue action failed");
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  return (
+    <>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Agent task queue"
+        onClick={onClose}
+        className="fixed inset-0 z-40 flex justify-end bg-ink/40 backdrop-blur-sm"
+      >
+        <aside
+          onClick={(e) => e.stopPropagation()}
+          className="flex h-full w-full max-w-md flex-col border-l-2 border-line bg-bg text-ink shadow-hard-lg"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-hair bg-bg-2 px-5 py-4">
+            <div>
+              <h2 className="font-display text-base font-bold text-ink">Agent Queue</h2>
+              <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
+                <span
+                  className={`inline-block h-2 w-2 rounded-full ${agentConnected ? "bg-live" : "bg-muted"}`}
+                />
+                {agentConnected ? "Agent connected & listening" : "Waiting for MCP agent heartbeat"}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close agent queue"
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-control border border-line bg-card text-ink hover:bg-bg"
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-b border-hair bg-card px-5 py-2.5">
+            <button
+              type="button"
+              disabled={queuedCount === 0 || pendingAction !== null}
+              onClick={() => setConfirmMode("cancel")}
+              className="btn-secondary min-h-[34px] px-3 text-xs"
+            >
+              <XCircle size={13} aria-hidden="true" />
+              <span>Cancel all queued ({queuedCount})</span>
+            </button>
+            <button
+              type="button"
+              disabled={finishedCount === 0 || pendingAction !== null}
+              onClick={() => setConfirmMode("clear")}
+              className="btn-secondary min-h-[34px] px-3 text-xs"
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              <span>Clear history ({finishedCount})</span>
+            </button>
+          </div>
+
+          <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+            {error && (
+              <div
+                role="alert"
+                className="rounded-control border border-danger-fg bg-danger-bg p-3 text-xs font-semibold text-danger-fg"
+              >
+                {error}
+              </div>
+            )}
+
+            {loading && tasks.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted">
+                <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+                <span>Loading queue…</span>
+              </div>
+            ) : tasks.length === 0 ? (
+              <div className="rounded-card border border-hair bg-card p-6 text-center">
+                <Clock size={22} className="mx-auto text-muted" aria-hidden="true" />
+                <p className="mt-2 font-display text-sm font-bold text-ink">Queue is calm</p>
+                <p className="mt-1 text-xs text-muted">
+                  Select products in My Products or Studio to queue work for Antigravity, Claude
+                  Code, Cursor, or Codex.
+                </p>
+              </div>
+            ) : (
+              tasks.map((task) => {
+                const badge = taskBadge(task.status);
+                const pct = Math.max(0, Math.min(100, Math.round(task.progress_percent ?? 0)));
+                return (
+                  <div
+                    key={task.id}
+                    className="space-y-2 rounded-control border border-line bg-card p-3 shadow-hard-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-ink">
+                        {KIND_LABELS[task.kind] ?? task.kind}
+                      </span>
+                      <span className={`chip border-line ${badge.className}`}>{badge.label}</span>
+                    </div>
+                    {task.progress_message && (
+                      <p className="text-xs text-muted">{task.progress_message}</p>
+                    )}
+                    {task.error_message && (
+                      <p className="text-xs font-semibold text-danger-fg">{task.error_message}</p>
+                    )}
+                    {(task.status === "processing" || task.status === "queued") && (
+                      <div className="h-1.5 w-full overflow-hidden rounded-full border border-hair bg-bg-2">
+                        <div className="h-full bg-accent transition-all" style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between font-mono text-[10px] text-muted">
+                      <span>{task.product_id ? `ID: ${task.product_id.slice(0, 8)}` : "Shop task"}</span>
+                      <span className="inline-flex items-center gap-1">
+                        {task.status === "completed" && (
+                          <CheckCircle2 size={11} className="text-ok-fg" aria-hidden="true" />
+                        )}
+                        {new Date(task.created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      </div>
+
+      <ConfirmDialog
+        open={confirmMode !== null}
+        title={confirmMode === "cancel" ? "Cancel all queued tasks?" : "Clear finished task history?"}
+        description={
+          confirmMode === "cancel"
+            ? `This cancels ${queuedCount} queued task${queuedCount === 1 ? "" : "s"} waiting for your AI agent.`
+            : `This removes ${finishedCount} completed, failed, or cancelled log entr${finishedCount === 1 ? "y" : "ies"}.`
+        }
+        confirmLabel={confirmMode === "cancel" ? "Cancel queued" : "Clear history"}
+        tone={confirmMode === "cancel" ? "danger" : "default"}
+        pending={pendingAction !== null}
+        onConfirm={() => void handleConfirm()}
+        onCancel={() => setConfirmMode(null)}
+      />
+    </>
+  );
+}
