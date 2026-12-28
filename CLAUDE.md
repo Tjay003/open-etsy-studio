@@ -14,13 +14,15 @@ Read `AGENTS.md` and `.agents/skills/open-etsy-studio/SKILL.md` for full convent
 
 ## Mandatory Agent Workflow
 
+For **Live Session Mode** (*"run etsy listing studio"*): start the server (`pnpm studio` or `--no-open`), then arm `studio_tasks_wait` / `node packages/mcp/dist/cli.js wait --agent "<Name>" --capabilities vision,image_gen` (`pnpm bridge`). Browser clicks wake it immediately via `POST /api/agent/wait` (with SQLite poll fallback); process the task, stream updates via `studio_tasks_update`, and re-arm `wait`.
+
 1. `studio_status` — Verify local server/DB health and active shop rules (updates live Agent Connected heartbeat).
-2. `studio_tasks_list` → `studio_tasks_claim` — Claim the next queued task cleanly.
+2. `studio_tasks_list` → `studio_tasks_claim` (or `studio_tasks_wait` in Live Session Mode) — Claim the next queued task cleanly.
 3. `studio_product_build_contact_sheet` — Build `contact-sheet.jpg` (up to 48 tiles) and retrieve pinned sizing images.
 4. **Visually inspect** `contact-sheet.jpg` and every pinned sizing image before drafting. Never guess measurements, materials, variants, or text.
 5. `studio_draft_save` — Draft copy honoring shop voice, banned language, formatting rules, and policy footer. Inspect the returned Etsy/Google/Pinterest SEO scorecard; **self-polish once** if score `< 85` or any warning/check fails.
 6. **Scene generation:**
-   - **Tier 1 (agents WITH native image gen, e.g. Antigravity):** `studio_scene_prepare` → generate clean scenes grounded on the product reference photo & slot blueprint → `studio_scene_import_and_scrub` (Sharp strips EXIF/C2PA & pushes live SSE to the browser).
+   - **Tier 1 (agents WITH native image gen, e.g. Antigravity with Nano Banana 3):** `studio_scene_prepare` → generate clean scenes grounded on the product reference photo & slot blueprint → `studio_scene_import_and_scrub` (Sharp strips EXIF/C2PA & pushes live SSE to the browser).
    - **Tier 2 (agents WITHOUT native image gen, e.g. Claude Code / Cursor):** `studio_scene_save_prompt_pack` (saves a `$0` I2I Prompt Pack so the user pastes into Flow/Gemini/ChatGPT and drops results into Studio's auto-scrubber).
 
 ## Verification & Safety

@@ -10,6 +10,7 @@
     "studio": "pnpm --filter @open-etsy-studio/server start",
     "dev": "pnpm --parallel --filter @open-etsy-studio/server --filter @open-etsy-studio/web dev",
     "mcp": "pnpm --filter @open-etsy-studio/mcp start",
+    "bridge": "node packages/mcp/dist/cli.js wait",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint packages tests",

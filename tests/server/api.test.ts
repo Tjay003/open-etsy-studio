@@ -827,3 +827,215 @@ describe("@open-etsy-studio/server API integration", () => {
     expect(badZod.status).toBe(400);
   });
 });
+
+describe("Live Session Bridge (/api/agent/wait)", () => {
+  let tempRoot: string;
+  let dataDir: string;
+  let ctx: StudioAppContext;
+  let shopId = "";
+  let productId = "";
+  const token = "bridge-test-token-1234567890";
+
+  beforeAll(async () => {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oes-bridge-test-"));
+    dataDir = path.join(tempRoot, "data");
+    ctx = createStudioApp({
+      dataDir,
+      port: 4398,
+      internalToken: token,
+      version: "0.1.0-test",
+    });
+
+    const shopRes = await ctx.app.request("/api/shops", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ shop_name: "Bridge Shop", niche: "Ceramics" }),
+    });
+    expect(shopRes.status).toBe(201);
+    const shopBody = (await shopRes.json()) as { shop: { id: string } };
+    shopId = shopBody.shop.id;
+
+    const prodRes = await ctx.app.request("/api/products", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ shopId, title: "Stoneware Mug" }),
+    });
+    expect(prodRes.status).toBe(201);
+    const prodBody = (await prodRes.json()) as { product: { id: string } };
+    productId = prodBody.product.id;
+  });
+
+  afterAll(() => {
+    ctx.close();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  it("rejects missing or invalid X-Studio-Token with 401", async () => {
+    const missing = await ctx.app.request("/api/agent/wait", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ timeoutMs: 100 }),
+    });
+    expect(missing.status).toBe(401);
+
+    const wrong = await ctx.app.request("/api/agent/wait", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Studio-Token": "wrong-token",
+      },
+      body: JSON.stringify({ timeoutMs: 100 }),
+    });
+    expect(wrong.status).toBe(401);
+  });
+
+  it("returns and auto-claims immediately when a task is already queued", async () => {
+    const enqueueRes = await ctx.app.request("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        shopId,
+        productIds: [productId],
+        kind: "copywriting.create",
+      }),
+    });
+    expect(enqueueRes.status).toBe(201);
+
+    const waitRes = await ctx.app.request("/api/agent/wait", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Studio-Token": token,
+      },
+      body: JSON.stringify({
+        agentName: "Antigravity Test",
+        capabilities: ["vision", "image_gen"],
+        timeoutMs: 2000,
+        autoClaim: true,
+      }),
+    });
+    expect(waitRes.status).toBe(200);
+    const body = (await waitRes.json()) as {
+      status: string;
+      claimed: boolean;
+      mode: string;
+      task: { id: string; status: string; kind: string };
+      product: { id: string; title: string } | null;
+      shop: { id: string; shop_name: string } | null;
+      queuedRemaining: number;
+    };
+    expect(body.status).toBe("task");
+    expect(body.claimed).toBe(true);
+    expect(body.mode).toBe("http-bridge");
+    expect(body.task.status).toBe("processing");
+    expect(body.task.kind).toBe("copywriting.create");
+    expect(body.product?.id).toBe(productId);
+    expect(body.product?.title).toBe("Stoneware Mug");
+    expect(body.shop?.shop_name).toBe("Bridge Shop");
+    expect(body.queuedRemaining).toBe(0);
+
+    // Clean up processing task before next test
+    updateTask(ctx.db, body.task.id, { status: "completed" });
+  });
+
+  it("parks on an empty queue, exposes agentListening:true, wakes immediately on POST /api/tasks, then clears listener", async () => {
+    const waitPromise = Promise.resolve(
+      ctx.app.request("/api/agent/wait", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Studio-Token": token,
+        },
+        body: JSON.stringify({
+          agentName: "Antigravity Live",
+          capabilities: ["vision", "image_gen"],
+          timeoutMs: 5000,
+          autoClaim: true,
+        }),
+      })
+    );
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    const statusDuring = await ctx.app.request("/api/status");
+    expect(statusDuring.status).toBe(200);
+    const statusDuringBody = (await statusDuring.json()) as {
+      agentConnected: boolean;
+      agentListening: boolean;
+      agentListenerCount: number;
+      agentListeners: Array<{ agentName: string }>;
+    };
+    expect(statusDuringBody.agentConnected).toBe(true);
+    expect(statusDuringBody.agentListening).toBe(true);
+    expect(statusDuringBody.agentListenerCount).toBe(1);
+    expect(statusDuringBody.agentListeners[0]?.agentName).toBe("Antigravity Live");
+
+    const startedAt = Date.now();
+    const enqueueRes = await ctx.app.request("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        shopId,
+        productIds: [productId],
+        kind: "scene.generate",
+      }),
+    });
+    expect(enqueueRes.status).toBe(201);
+
+    const waitRes = await waitPromise;
+    const elapsedMs = Date.now() - startedAt;
+    expect(waitRes.status).toBe(200);
+    expect(elapsedMs).toBeLessThan(1000);
+
+    const waitBody = (await waitRes.json()) as {
+      status: string;
+      claimed: boolean;
+      task: { id: string; status: string; kind: string };
+      product: { id: string; title: string } | null;
+      shop: { id: string; shop_name: string } | null;
+    };
+    expect(waitBody.status).toBe("task");
+    expect(waitBody.claimed).toBe(true);
+    expect(waitBody.task.kind).toBe("scene.generate");
+    expect(waitBody.task.status).toBe("processing");
+    expect(waitBody.product?.title).toBe("Stoneware Mug");
+    expect(waitBody.shop?.shop_name).toBe("Bridge Shop");
+
+    const statusAfter = await ctx.app.request("/api/status");
+    const statusAfterBody = (await statusAfter.json()) as {
+      agentListening: boolean;
+      agentListenerCount: number;
+      stats: { processingTasks: number };
+    };
+    expect(statusAfterBody.agentListening).toBe(false);
+    expect(statusAfterBody.agentListenerCount).toBe(0);
+    expect(statusAfterBody.stats.processingTasks).toBe(1);
+
+    updateTask(ctx.db, waitBody.task.id, { status: "completed" });
+  });
+
+  it("returns status: timeout cleanly when no task arrives before timeoutMs", async () => {
+    const waitRes = await ctx.app.request("/api/agent/wait", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Studio-Token": token,
+      },
+      body: JSON.stringify({
+        agentName: "Timeout Test",
+        timeoutMs: 120,
+      }),
+    });
+    expect(waitRes.status).toBe(200);
+    const body = (await waitRes.json()) as {
+      status: string;
+      claimed: boolean;
+      task: null;
+      mode: string;
+    };
+    expect(body.status).toBe("timeout");
+    expect(body.claimed).toBe(false);
+    expect(body.task).toBeNull();
+    expect(body.mode).toBe("http-bridge");
+  });
+});

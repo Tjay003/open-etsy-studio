@@ -440,16 +440,53 @@ export function SetupWizardPage({
                 </div>
                 <span
                   className={`chip border-line ${
-                    status.agentConnected ? "bg-ok-bg text-ok-fg" : "bg-warn-bg text-warn-fg"
+                    status.agentListening || status.agentConnected
+                      ? "bg-ok-bg text-ok-fg"
+                      : "bg-warn-bg text-warn-fg"
                   }`}
                 >
                   <span
                     className={`h-2 w-2 rounded-full ${
-                      status.agentConnected ? "bg-live animate-pulse" : "bg-warn-fg"
+                      status.agentListening || status.agentConnected
+                        ? "bg-live animate-pulse"
+                        : "bg-warn-fg"
                     }`}
                   />
-                  {status.agentConnected ? "Agent Connected!" : "Waiting for agent…"}
+                  {status.agentListening
+                    ? `Live Session Listening${status.agentListeners?.[0]?.agentName ? ` · ${status.agentListeners[0].agentName}` : ""}`
+                    : status.agentConnected
+                      ? "Agent Connected!"
+                      : "Waiting for agent…"}
                 </span>
+              </div>
+
+              <div className="rounded-control border-2 border-line bg-bg-2 p-3 text-xs">
+                <div className="font-bold text-ink">Live Session Mode (One-Prompt Bridge)</div>
+                <p className="mt-1 text-muted">
+                  Tell your agent:{" "}
+                  <code className="font-mono font-semibold text-ink">
+                    &quot;Run open-etsy-studio in live session mode&quot;
+                  </code>{" "}
+                  so clicking Generate in the browser wakes it automatically.
+                </p>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-hair bg-card px-2.5 py-2">
+                  <code className="overflow-x-auto font-mono text-[11px] font-semibold text-ink">
+                    node /path/to/open-etsy-studio/packages/mcp/dist/cli.js wait --agent
+                    &quot;Antigravity&quot; --capabilities vision,image_gen
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy(
+                        "bridge",
+                        'node /path/to/open-etsy-studio/packages/mcp/dist/cli.js wait --agent "Antigravity" --capabilities vision,image_gen',
+                      )
+                    }
+                    className="cursor-pointer whitespace-nowrap font-bold text-accent-text hover:underline"
+                  >
+                    {copiedKey === "bridge" ? "Copied" : "Copy bridge"}
+                  </button>
+                </div>
               </div>
 
               <div role="group" aria-label="AI client tabs" className="flex flex-wrap gap-2">

@@ -45,12 +45,28 @@ flowchart LR
 git clone https://github.com/Tjay003/open-etsy-studio.git
 cd open-etsy-studio
 pnpm install
+pnpm build
 pnpm studio
 ```
 
 `pnpm studio` starts the local server on **`http://127.0.0.1:4321`** and **automatically opens your browser** to the 5-step Setup Wizard!
 
-> **Developer mode:** run `pnpm build` once to compile `packages/mcp/dist/server.js`, or run `pnpm dev` to develop `packages/server` (`:4321`) and `packages/web` (`:5173`) with hot reload.
+> **Developer mode:** run `pnpm dev` to develop `packages/server` (`:4321`) and `packages/web` (`:5173`) with hot reload.
+
+---
+
+## Live Session Bridge (Browser ↔ Agent)
+
+Say **`"run etsy listing studio"`** in Antigravity, Claude Code, Cursor, or Codex to link your open browser directly to your live agent session:
+
+1. Your agent starts the local server (popping open `http://127.0.0.1:4321`) and parks a blocking listener:
+   ```bash
+   pnpm bridge -- --agent "Antigravity" --capabilities vision,image_gen
+   # or directly:
+   node packages/mcp/dist/cli.js wait --agent "Antigravity" --capabilities vision,image_gen
+   ```
+2. The Studio sidebar flips to a pulsing green **Live Session** badge and buttons switch from *Queue* to **Generate Copy** / **Generate Scenes**.
+3. Clicking any AI action wakes the waiting agent instantly via `POST /api/agent/wait` (with SQLite poll fallback). In Antigravity, scenes are generated natively with **Nano Banana 3** (zero API key), EXIF/C2PA-scrubbed with Sharp, and streamed straight back into the open browser tab — then the listener re-arms for your next click.
 
 ---
 

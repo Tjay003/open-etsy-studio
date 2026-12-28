@@ -60,6 +60,8 @@ import { ScrubberDropzone } from "../components/ScrubberDropzone";
 export interface StudioPageProps {
   shops: ShopRecord[];
   activeShop: ShopRecord | null;
+  agentListening?: boolean;
+  agentName?: string | null;
   refreshToken: number;
   onToast: (toast: {
     tone: "ok" | "info" | "error" | "progress";
@@ -71,7 +73,14 @@ export interface StudioPageProps {
 
 type InspectorTab = "copy" | "scenes" | "supplier" | "details";
 
-export function StudioPage({ shops, activeShop, refreshToken, onToast }: StudioPageProps) {
+export function StudioPage({
+  shops,
+  activeShop,
+  agentListening = false,
+  agentName = null,
+  refreshToken,
+  onToast,
+}: StudioPageProps) {
   const { productId } = useParams<{ productId: string }>();
   const navigate = useNavigate();
 
@@ -206,6 +215,13 @@ export function StudioPage({ shops, activeShop, refreshToken, onToast }: StudioP
 
   const product = detail?.product ?? null;
   const images = detail?.images ?? [];
+  const activeProductTask = useMemo(
+    () =>
+      (detail?.tasks ?? []).find(
+        (t) => t.status === "processing" || t.status === "queued",
+      ) ?? null,
+    [detail?.tasks],
+  );
   const drafts = useMemo(
     () => [...(detail?.drafts ?? [])].sort((a, b) => b.version - a.version),
     [detail?.drafts],
@@ -376,7 +392,15 @@ export function StudioPage({ shops, activeShop, refreshToken, onToast }: StudioP
         productIds: [product.id],
         kind,
       });
-      onToast({ tone: "ok", title: "Queued for AI agent" });
+      onToast({
+        tone: "ok",
+        title: agentListening ? "Sent to live agent session" : "Queued for AI agent",
+        detail: agentListening
+          ? agentName
+            ? `${agentName} is picking this up now.`
+            : "Your connected agent session is picking this up automatically."
+          : "Run your agent or connect Live Session Bridge to process.",
+      });
     } catch (err: unknown) {
       onToast({
         tone: "error",
@@ -886,7 +910,7 @@ export function StudioPage({ shops, activeShop, refreshToken, onToast }: StudioP
                     className="btn-secondary min-h-[30px] px-2.5 text-[11px]"
                   >
                     <Bot size={12} aria-hidden="true" />
-                    <span>Queue Copy</span>
+                    <span>{agentListening ? "Generate Copy" : "Queue Copy"}</span>
                   </button>
                   <button
                     type="button"
@@ -1062,7 +1086,7 @@ export function StudioPage({ shops, activeShop, refreshToken, onToast }: StudioP
                     className="btn-primary min-h-[30px] px-2.5 text-[11px]"
                   >
                     <Sparkles size={12} aria-hidden="true" />
-                    <span>Queue Scenes</span>
+                    <span>{agentListening ? "Generate Scenes" : "Queue Scenes"}</span>
                   </button>
                   <button
                     type="button"
@@ -1486,6 +1510,46 @@ export function StudioPage({ shops, activeShop, refreshToken, onToast }: StudioP
           </button>
         </div>
       </header>
+
+      {activeProductTask && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-control border-2 border-line bg-info-bg px-4 py-2.5 text-xs text-info-fg shadow-hard-xs"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden="true" />
+            <div className="min-w-0">
+              <span className="font-bold">
+                {activeProductTask.status === "processing"
+                  ? agentName
+                    ? `${agentName} is working`
+                    : "Agent working"
+                  : agentListening
+                    ? "Waking live agent session…"
+                    : "Queued for AI agent"}
+              </span>
+              {activeProductTask.progress_message && (
+                <span className="ml-2 text-info-fg/90">
+                  — {activeProductTask.progress_message}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="h-2 w-28 overflow-hidden rounded-full border border-line/40 bg-card">
+              <div
+                className="h-full bg-accent transition-all"
+                style={{
+                  width: `${Math.max(4, Math.min(100, Math.round(activeProductTask.progress_percent ?? 0)))}%`,
+                }}
+              />
+            </div>
+            <span className="font-mono text-[11px] font-bold">
+              {Math.max(0, Math.min(100, Math.round(activeProductTask.progress_percent ?? 0)))}%
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Single persistent host prevents unmounting editor panes when toggling Focus View */}
       <div

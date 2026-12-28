@@ -9,6 +9,7 @@ export interface AgentQueueDrawerProps {
   onClose: () => void;
   shopId: string | null;
   agentConnected: boolean;
+  agentListening?: boolean;
   refreshToken: number;
   onTasksChanged?: () => void;
 }
@@ -42,6 +43,7 @@ export function AgentQueueDrawer({
   onClose,
   shopId,
   agentConnected,
+  agentListening = false,
   refreshToken,
   onTasksChanged,
 }: AgentQueueDrawerProps) {
@@ -119,9 +121,19 @@ export function AgentQueueDrawer({
               <h2 className="font-display text-base font-bold text-ink">Agent Queue</h2>
               <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
                 <span
-                  className={`inline-block h-2 w-2 rounded-full ${agentConnected ? "bg-live" : "bg-muted"}`}
+                  className={`inline-block h-2 w-2 rounded-full ${
+                    agentListening
+                      ? "bg-live animate-pulse"
+                      : agentConnected
+                        ? "bg-live"
+                        : "bg-muted"
+                  }`}
                 />
-                {agentConnected ? "Agent connected & listening" : "Waiting for MCP agent heartbeat"}
+                {agentListening
+                  ? "Live session listening — clicks run automatically"
+                  : agentConnected
+                    ? "Agent connected (heartbeat active)"
+                    : "Waiting for MCP agent or live bridge"}
               </p>
             </div>
             <button

@@ -37,6 +37,7 @@ import { ProductCard } from "../components/ProductCard";
 export interface CatalogPageProps {
   shops: ShopRecord[];
   activeShop: ShopRecord | null;
+  agentListening?: boolean;
   refreshToken: number;
   onOpenQueue: () => void;
   onToast: (toast: { tone: "ok" | "info" | "error" | "progress"; title: string; detail?: string; progressPercent?: number }) => void;
@@ -53,6 +54,7 @@ const FILTER_OPTIONS: Array<{ key: ProductFilterStatus; label: string; countKey:
 export function CatalogPage({
   shops,
   activeShop,
+  agentListening = false,
   refreshToken,
   onOpenQueue,
   onToast,
@@ -232,8 +234,12 @@ export function CatalogPage({
       });
       onToast({
         tone: "ok",
-        title: `Queued ${selectedIds.length} product(s)`,
-        detail: "Your connected AI agent can pick them up via MCP or studio-cli.",
+        title: agentListening
+          ? `Sent ${selectedIds.length} product(s) to live agent`
+          : `Queued ${selectedIds.length} product(s)`,
+        detail: agentListening
+          ? "Your connected agent session is picking them up automatically."
+          : "Your connected AI agent can pick them up via MCP or studio-cli.",
       });
       setSelectedIds([]);
     } catch (err: unknown) {
@@ -525,7 +531,7 @@ export function CatalogPage({
                 className="btn-primary min-h-[34px] px-3 text-xs"
               >
                 <Bot size={13} aria-hidden="true" />
-                <span>Queue for Agent</span>
+                <span>{agentListening ? "Run with Live Agent" : "Queue for Agent"}</span>
               </button>
               <button
                 type="button"

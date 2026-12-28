@@ -112,54 +112,87 @@ export function AppShell({
         </nav>
 
         <div className="space-y-2 border-t border-hair p-3">
-          <button
-            type="button"
-            onClick={onOpenQueue}
-            className={`btn-secondary min-h-[36px] w-full px-2.5 text-xs ${
-              collapsed ? "justify-center px-0" : "justify-between"
-            }`}
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <ListChecks size={14} aria-hidden="true" />
-              {!collapsed && <span>Queue</span>}
-            </span>
-            {!collapsed && (
-              <span
-                className={`rounded-full border border-line px-1.5 font-mono text-[10px] font-bold ${
-                  queuedTasks > 0 ? "bg-accent text-accent-on" : "bg-bg-2 text-muted"
-                }`}
-              >
-                {queuedTasks}
-              </span>
-            )}
-          </button>
+          {(() => {
+            const processingCount = status.stats.processingTasks ?? 0;
+            const activeCount = processingCount + queuedTasks;
+            const isWorking = processingCount > 0 && status.agentConnected;
+            const isListening = Boolean(status.agentListening);
+            const listenerName =
+              status.agentListeners?.[0]?.agentName ??
+              status.agentHeartbeat?.agentName ??
+              null;
+            const badgeTitle = isWorking
+              ? "Agent Working"
+              : isListening
+                ? "Live Session"
+                : status.agentConnected
+                  ? "Agent Connected"
+                  : "Agent Idle";
+            const badgeSubtitle = isWorking
+              ? `${processingCount} active task${processingCount === 1 ? "" : "s"}`
+              : isListening
+                ? listenerName || "Listening for clicks"
+                : !sseConnected
+                  ? "Reconnecting…"
+                  : status.agentConnected
+                    ? "Live sync on"
+                    : "Click Queue or connect";
+            const dotClass = isWorking
+              ? "bg-accent animate-pulse"
+              : isListening
+                ? "bg-live animate-pulse"
+                : status.agentConnected
+                  ? "bg-live"
+                  : "bg-muted";
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={onOpenQueue}
+                  className={`btn-secondary min-h-[36px] w-full px-2.5 text-xs ${
+                    collapsed ? "justify-center px-0" : "justify-between"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <ListChecks size={14} aria-hidden="true" />
+                    {!collapsed && <span>Queue</span>}
+                  </span>
+                  {!collapsed && (
+                    <span
+                      className={`rounded-full border border-line px-1.5 font-mono text-[10px] font-bold ${
+                        activeCount > 0 ? "bg-accent text-accent-on" : "bg-bg-2 text-muted"
+                      }`}
+                    >
+                      {activeCount}
+                    </span>
+                  )}
+                </button>
 
-          <div
-            className={`flex items-center gap-2 rounded-control border border-hair bg-card px-2.5 py-2 text-[11px] ${
-              collapsed ? "justify-center px-1" : ""
-            }`}
-            title={
-              status.agentConnected
-                ? "AI agent connected via MCP"
-                : "No recent AI agent heartbeat"
-            }
-          >
-            <span
-              className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                status.agentConnected ? "bg-live" : "bg-muted"
-              }`}
-            />
-            {!collapsed && (
-              <div className="min-w-0 leading-tight">
-                <div className="truncate font-bold text-ink">
-                  {status.agentConnected ? "Agent Connected" : "Agent Idle"}
+                <div
+                  className={`flex items-center gap-2 rounded-control border border-hair bg-card px-2.5 py-2 text-[11px] ${
+                    collapsed ? "justify-center px-1" : ""
+                  }`}
+                  title={
+                    isListening
+                      ? `Live agent session listening${listenerName ? `: ${listenerName}` : ""}`
+                      : status.agentConnected
+                        ? "AI agent connected via MCP"
+                        : "No recent AI agent heartbeat"
+                  }
+                >
+                  <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dotClass}`} />
+                  {!collapsed && (
+                    <div className="min-w-0 leading-tight">
+                      <div className="truncate font-bold text-ink">{badgeTitle}</div>
+                      <div className="truncate font-mono text-[10px] text-muted">
+                        {badgeSubtitle}
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div className="truncate font-mono text-[10px] text-muted">
-                  {sseConnected ? "Live sync on" : "Reconnecting…"}
-                </div>
-              </div>
-            )}
-          </div>
+              </>
+            );
+          })()}
 
           {!collapsed && (
             <div className="flex items-center gap-1.5 px-1 font-mono text-[10px] text-muted">

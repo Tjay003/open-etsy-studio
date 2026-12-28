@@ -9,6 +9,22 @@ Use this skill whenever the user asks you to run the Open Etsy Studio queue, wri
 
 Everything runs **locally** on the user's machine (`./data/` or `$OPEN_ETSY_STUDIO_DATA_DIR`). Zero cloud API keys and zero Docker are needed.
 
+## Live Session Mode ("Run Etsy Listing Studio")
+
+When the user says **"run etsy listing studio"** or **"run open-etsy-studio in live session mode"**, connect this agent session directly to the browser UI so every button click wakes you up automatically:
+
+1. **Ensure built & start local server in the background:**
+   - If `packages/server/dist/cli.js` is missing, run `pnpm build` first.
+   - Start `pnpm studio` in the background (or `node packages/server/dist/cli.js --no-open` in headless environments). The browser opens at `http://127.0.0.1:4321`.
+2. **Arm the Live Session Bridge waiter:**
+   - Run `node packages/mcp/dist/cli.js wait --agent "<AgentName>" --capabilities vision,image_gen` in the background (or call MCP `studio_tasks_wait`).
+   - While parked, the server shows a pulsing green **Live Session Listening** badge and buttons switch to **Generate Copy** / **Generate Scenes**.
+3. **Execute every browser click live, then re-arm:**
+   - When the waiter returns `status: "task"`, execute the grounded workflow below (streaming progress steps via `studio_tasks_update`).
+   - In **Antigravity**, generate scenes natively with **Nano Banana 3** (built-in image generation tool, zero API key) and import them via `studio_scene_import_and_scrub`.
+   - Mark the task `completed` (or `failed` with `errorMessage`), report briefly to the user, and **immediately re-arm the waiter** so the next click wakes you automatically.
+   - If the waiter returns `status: "timeout"`, re-arm it silently while the session is active or inform the user it paused.
+
 ## Grounding Rules (Non-Negotiable)
 
 - **Inspect before writing:** Always view `contact-sheet.jpg` and every pinned sizing/dimension image before drafting titles, descriptions, tags, or scene prompts.
@@ -26,8 +42,8 @@ Call `studio_status`.
 
 ### 2. List & Claim Queued Work
 1. Call `studio_tasks_list` (optionally filtered by `status: "queued"` and `shopId`).
-2. Call `studio_tasks_claim` for the task you are taking (returns product metadata, notes, shop rules, and task `kind`).
-3. Keep the browser UI live by reporting progress/completion as you finish each product.
+2. Call `studio_tasks_claim` for the task you are taking (or use `studio_tasks_wait` in Live Session Mode to auto-claim on arrival). Task kinds: `copywriting.create`, `copywriting.tweak`, `scene.generate`, `scene.prompts`, `listing.audit`, `listing.full`.
+3. Keep the browser UI live by reporting progress/completion via `studio_tasks_update` as you work through each product.
 
 ### 3. Build & Visually Inspect Contact Sheet
 1. Call `studio_product_build_contact_sheet` with `{ productId }`.
@@ -46,11 +62,11 @@ Call `studio_status`.
 
 ### 5. Generate Scenes (Choose Tier 1 or Tier 2)
 
-#### Tier 1 — Agents WITH Native Image Generation (e.g., Antigravity)
+#### Tier 1 — Agents WITH Native Image Generation (e.g., Antigravity with Nano Banana 3)
 1. Call `studio_scene_prepare` with `{ productId }` to retrieve:
    - Primary product reference image path
    - Shop's `scene_design_theme` and ordered `scene_slots` blueprint
-2. For each required slot, generate a clean, photorealistic, text-free Etsy listing scene using your native image generation tool, strictly preserving the exact product geometry, color, hardware, and scale from the reference photo.
+2. For each required slot, generate a clean, photorealistic, text-free Etsy listing scene using your native image generation tool (in Antigravity, built-in **Nano Banana 3**), strictly preserving the exact product geometry, color, hardware, and scale from the reference photo.
 3. Call `studio_scene_import_and_scrub` with `{ productId, scenes: [{ filePath, presetKey, prompt, altText, approved }] }`.
    - Sharp strips EXIF/IPTC/XMP/C2PA metadata, logs forensics, saves under `./data/assets/`, and pushes a live SSE update directly to the open browser tab.
 
@@ -73,12 +89,17 @@ If your agent environment does not have MCP configured, use the bundled CLI fall
 
 ```bash
 # Syntax: studio-cli <tool_name|list> [json_args] [--data-dir <path>]
+#         studio-cli wait [--agent <name>] [--capabilities <a,b>] [--shop <id>] [--kind <kind>] [--timeout <sec>] [--no-claim]
 node packages/mcp/dist/cli.js list
+
+# Live Session Bridge listener (auto-wakes on browser click)
+node packages/mcp/dist/cli.js wait --agent "Antigravity" --capabilities vision,image_gen
 
 # Common workflow equivalents
 node packages/mcp/dist/cli.js studio_status '{"agentName":"cli-agent"}'
 node packages/mcp/dist/cli.js studio_tasks_list '{"status":"queued"}'
 node packages/mcp/dist/cli.js studio_tasks_claim '{"taskId":"<taskId>"}'
+node packages/mcp/dist/cli.js studio_tasks_wait '{"agentName":"cli-agent","timeoutSeconds":240}'
 node packages/mcp/dist/cli.js studio_product_build_contact_sheet '{"productId":"<productId>"}'
 node packages/mcp/dist/cli.js studio_draft_save '{"productId":"<productId>","title":"...","description":"...","tags":["..."],"category":"..."}'
 node packages/mcp/dist/cli.js studio_scene_prepare '{"productId":"<productId>"}'
@@ -87,4 +108,4 @@ node packages/mcp/dist/cli.js studio_scene_save_prompt_pack '{"productId":"<prod
 node packages/mcp/dist/cli.js studio_tasks_update '{"taskId":"<taskId>","status":"completed"}'
 ```
 
-> Run `node packages/mcp/dist/cli.js --help` for usage and all 15 tool names. Pass `--data-dir <path>` (or set `OPEN_ETSY_STUDIO_DATA_DIR`) if your data lives outside `./data`.
+> Run `node packages/mcp/dist/cli.js --help` for usage and all 16 tool names. Pass `--data-dir <path>` (or set `OPEN_ETSY_STUDIO_DATA_DIR`) if your data lives outside `./data`.

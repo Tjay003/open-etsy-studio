@@ -31,6 +31,24 @@ export interface StudioStats {
   drafts: number;
   scenes: number;
   queuedTasks: number;
+  processingTasks?: number;
+}
+
+export interface AgentListenerInfo {
+  id: string;
+  agentName: string;
+  capabilities: string[];
+  connectedAt: string;
+  shopId?: string | null;
+  kind?: string | null;
+}
+
+export interface AgentHeartbeatInfo {
+  agentName: string;
+  capabilities?: string[];
+  version?: string | null;
+  lastSeenAt: string;
+  note?: string | null;
 }
 
 export interface StudioStatus {
@@ -39,7 +57,11 @@ export interface StudioStatus {
   activeShopId: string | null;
   shops: ShopRecord[];
   agentConnected: boolean;
+  agentListening?: boolean;
+  agentListenerCount?: number;
+  agentListeners?: AgentListenerInfo[];
   lastAgentHeartbeat: string | null;
+  agentHeartbeat?: AgentHeartbeatInfo | null;
   localToken: string;
   dataDir: string;
   serverUrl: string;

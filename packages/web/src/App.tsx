@@ -116,6 +116,10 @@ function StudioRouter() {
     );
   }
 
+  const agentListening = Boolean(status.agentListening);
+  const agentName =
+    status.agentListeners?.[0]?.agentName ?? status.agentHeartbeat?.agentName ?? null;
+
   return (
     <>
       <AppShell
@@ -138,6 +142,7 @@ function StudioRouter() {
               <CatalogPage
                 shops={status.shops}
                 activeShop={activeShop}
+                agentListening={agentListening}
                 refreshToken={refreshToken}
                 onOpenQueue={() => setQueueOpen(true)}
                 onToast={showToast}
@@ -150,6 +155,8 @@ function StudioRouter() {
               <StudioPage
                 shops={status.shops}
                 activeShop={activeShop}
+                agentListening={agentListening}
+                agentName={agentName}
                 refreshToken={refreshToken}
                 onToast={showToast}
               />
@@ -161,6 +168,8 @@ function StudioRouter() {
               <StudioPage
                 shops={status.shops}
                 activeShop={activeShop}
+                agentListening={agentListening}
+                agentName={agentName}
                 refreshToken={refreshToken}
                 onToast={showToast}
               />
@@ -192,6 +201,7 @@ function StudioRouter() {
         onClose={() => setQueueOpen(false)}
         shopId={activeShop?.id ?? null}
         agentConnected={status.agentConnected}
+        agentListening={agentListening}
         refreshToken={refreshToken}
         onTasksChanged={() => {
           setRefreshToken((n) => n + 1);

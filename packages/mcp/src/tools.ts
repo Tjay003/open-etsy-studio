@@ -50,6 +50,7 @@ export interface ToolContext {
   dataDir: string;
   assetStore: AssetStore;
   notify: (event: StudioNotifyEvent) => Promise<void>;
+  signal?: AbortSignal;
 }
 
 export interface CreateToolContextOptions {
@@ -57,6 +58,7 @@ export interface CreateToolContextOptions {
   db?: StudioDb;
   assetStore?: AssetStore;
   notify?: (event: StudioNotifyEvent) => Promise<void>;
+  signal?: AbortSignal;
 }
 
 export interface StudioToolSpec<TSchema extends z.AnyZodObject = z.AnyZodObject> {
@@ -92,7 +94,7 @@ export function createToolContext(
     (async (event: StudioNotifyEvent) => {
       await notifyStudioServer(dataDir, event);
     });
-  return { db, dataDir, assetStore, notify };
+  return { db, dataDir, assetStore, notify, signal: options.signal };
 }
 
 function defineTool<TSchema extends z.AnyZodObject>(
@@ -975,6 +977,224 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
       });
 
       return { task };
+    },
+  }),
+
+  defineTool({
+    name: "studio_tasks_wait",
+    description:
+      "Wait for the next queued Studio task using the running server's live HTTP bridge (instant wake on browser click), falling back to local SQLite polling when no server discovery file is reachable.",
+    inputSchema: z.object({
+      agentName: z
+        .string()
+        .trim()
+        .min(1)
+        .max(100)
+        .optional()
+        .default("Live Agent")
+        .describe("Display name shown in the Studio live-session status badge."),
+      capabilities: z
+        .array(z.string().trim().min(1).max(60))
+        .max(32)
+        .optional()
+        .default([])
+        .describe("Optional capabilities list (e.g., vision, image_gen)."),
+      version: z.string().trim().max(40).optional(),
+      shopId: z.string().trim().min(1).optional(),
+      kind: z.string().trim().min(1).max(80).optional(),
+      timeoutSeconds: z
+        .number()
+        .min(0.1)
+        .max(1800)
+        .optional()
+        .default(240)
+        .describe("Maximum seconds to wait for a task before returning status: timeout."),
+      autoClaim: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe("Atomically claim the task when one arrives."),
+    }),
+    handler: async (ctx, input) => {
+      const timeoutMs = Math.max(100, Math.round(input.timeoutSeconds * 1000));
+      const shopId = input.shopId ?? null;
+      const kind = input.kind ?? null;
+      const discovery = readServerDiscovery(ctx.dataDir);
+
+      if (ctx.signal?.aborted) {
+        return {
+          status: "aborted",
+          claimed: false,
+          task: null,
+          product: null,
+          shop: null,
+          queuedRemaining: getTaskStatusCounts(ctx.db).queued,
+          serverUrl: discovery?.url ?? null,
+          mode: discovery ? "http-bridge" : "sqlite-poll",
+        };
+      }
+
+      if (discovery) {
+        const timeoutSignal = AbortSignal.timeout(timeoutMs + 10_000);
+        const signal = ctx.signal
+          ? AbortSignal.any([timeoutSignal, ctx.signal])
+          : timeoutSignal;
+        try {
+          const endpoint = `${discovery.url.replace(/\/+$/, "")}/api/agent/wait`;
+          const res = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Studio-Token": discovery.token,
+            },
+            body: JSON.stringify({
+              agentName: input.agentName,
+              capabilities: input.capabilities,
+              version: input.version ?? null,
+              shopId,
+              kind,
+              timeoutMs,
+              autoClaim: input.autoClaim,
+            }),
+            signal,
+          });
+          if (res.ok) {
+            return (await res.json()) as Record<string, unknown>;
+          }
+          if (res.status !== 404 && res.status !== 502 && res.status !== 503) {
+            // Fall through only for unreachable/stale discovery or missing endpoint.
+            const text = await res.text().catch(() => "");
+            throw new Error(
+              `Live bridge returned HTTP ${res.status}${text ? `: ${text}` : ""}`
+            );
+          }
+        } catch (err) {
+          if (ctx.signal?.aborted) {
+            return {
+              status: "aborted",
+              claimed: false,
+              task: null,
+              product: null,
+              shop: null,
+              queuedRemaining: getTaskStatusCounts(ctx.db).queued,
+              serverUrl: discovery.url,
+              mode: "http-bridge",
+            };
+          }
+          if (
+            err instanceof Error &&
+            err.message.startsWith("Live bridge returned HTTP ")
+          ) {
+            throw err;
+          }
+          // Server unreachable or stale server.json — fall back to SQLite polling.
+        }
+      }
+
+      saveAgentHeartbeat(ctx.db, {
+        agentName: input.agentName,
+        capabilities: input.capabilities,
+        version: input.version ?? null,
+        note: "sqlite-wait",
+      });
+
+      const deadline = Date.now() + timeoutMs;
+      while (true) {
+        if (ctx.signal?.aborted) {
+          return {
+            status: "aborted",
+            claimed: false,
+            task: null,
+            product: null,
+            shop: null,
+            queuedRemaining: getTaskStatusCounts(ctx.db).queued,
+            serverUrl: discovery?.url ?? null,
+            mode: "sqlite-poll",
+          };
+        }
+
+        const task = input.autoClaim
+          ? claimNextTask(ctx.db, { shopId, kind })
+          : listTasks(ctx.db, { shopId, kind, status: "queued", limit: 1 })[0] ??
+            null;
+
+        if (task) {
+          if (input.autoClaim) {
+            await ctx.notify({
+              type: "task.updated",
+              shopId: task.shop_id,
+              productId: task.product_id,
+              taskId: task.id,
+              message: `Claimed task ${task.id} (${task.kind}).`,
+              payload: {
+                status: task.status,
+                progressPercent: task.progress_percent,
+              },
+            });
+          }
+          const detail = task.product_id
+            ? getProductDetail(ctx.db, task.product_id, {
+                assetStore: ctx.assetStore,
+              })
+            : null;
+          const shopRow = getShop(ctx.db, task.shop_id);
+          return {
+            status: "task",
+            claimed: input.autoClaim,
+            task,
+            product: detail
+              ? {
+                  id: detail.product.id,
+                  item_number: detail.product.item_number,
+                  title: detail.product.title,
+                  status: detail.product.status,
+                  reference_image_id: detail.product.reference_image_id,
+                  sizing_image_ids: detail.product.sizing_image_ids,
+                  imageCount: detail.images.length,
+                  draftCount: detail.drafts.length,
+                  sceneCount: detail.variants.length,
+                }
+              : null,
+            shop: shopRow
+              ? {
+                  id: shopRow.id,
+                  shop_name: shopRow.shop_name,
+                  niche: shopRow.niche,
+                }
+              : null,
+            queuedRemaining: getTaskStatusCounts(ctx.db).queued,
+            serverUrl: discovery?.url ?? null,
+            mode: "sqlite-poll",
+          };
+        }
+
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          return {
+            status: "timeout",
+            claimed: false,
+            task: null,
+            product: null,
+            shop: null,
+            queuedRemaining: getTaskStatusCounts(ctx.db).queued,
+            serverUrl: discovery?.url ?? null,
+            mode: "sqlite-poll",
+          };
+        }
+
+        await new Promise<void>((resolve) => {
+          const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            ctx.signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, Math.min(200, remainingMs));
+          timer.unref?.();
+          ctx.signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      }
     },
   }),
 ];

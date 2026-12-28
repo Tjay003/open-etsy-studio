@@ -17,23 +17,32 @@ No Docker, no Supabase, no cloud bill, and no LLM/image API keys are required.
 ## Core Commands
 
 - `pnpm install` — Install workspace dependencies (requires Node.js `>=22.5.0` and pnpm 9).
+- `pnpm build` — Compile all workspace packages (required before `pnpm studio`, `pnpm mcp`, or `pnpm bridge`).
 - `pnpm studio` — Start local server and auto-open `http://127.0.0.1:4321`.
+- `pnpm bridge` — Park a Live Session Bridge listener (`node packages/mcp/dist/cli.js wait`) that wakes on browser clicks via `POST /api/agent/wait`.
 - `pnpm dev` — Run `@open-etsy-studio/server` (`:4321`) and `@open-etsy-studio/web` (`:5173`) in parallel.
-- `pnpm mcp` — Launch the stdio MCP server.
+- `pnpm mcp` — Launch the stdio MCP server (16 `studio_*` tools including `studio_tasks_wait`).
 - `pnpm extension:check` — Syntax-check all 5 Chrome extension JS files with `node --check`.
-- `pnpm check` — Run `lint`, `typecheck`, `extension:check`, `test`, and `build`.
+- `pnpm check` — Run `lint`, `build`, `typecheck`, `extension:check`, and `test`.
+
+## Live Session Bridge Mode
+
+When the user asks to **"run etsy listing studio"** (two-way Browser ↔ Agent mode):
+1. Ensure built (`pnpm build` if `dist/` is missing) and launch the server in the background (`pnpm studio` or `node packages/server/dist/cli.js --no-open`).
+2. Start the blocking bridge listener in the background via `studio-cli wait` (`node packages/mcp/dist/cli.js wait --agent "<AgentName>" --capabilities vision,image_gen`) or MCP `studio_tasks_wait`. It parks on `POST /api/agent/wait` (with SQLite poll fallback) and flips the UI to **Live Session Listening**.
+3. Whenever a browser click queues a task, the listener wakes immediately and auto-claims it. Execute the grounded workflow below, push live progress with `studio_tasks_update`, mark `completed`, and **re-arm `wait`** for the next click.
 
 ## Grounded Agent Workflow
 
 Follow this exact sequence whenever processing queued work from Open Etsy Studio (see also `.agents/skills/open-etsy-studio/SKILL.md`):
 
 1. **Check status:** Call `studio_status` to confirm the local database path, active shop profile, and server health (also refreshes the agent heartbeat dot in the UI).
-2. **List & claim a task:** Call `studio_tasks_list` and `studio_tasks_claim` to lock the next queued task (`copy`, `scenes`, `copy_and_scenes`, or `audit`) so parallel agents never double-work a product.
+2. **List & claim a task:** Call `studio_tasks_list` and `studio_tasks_claim` (or let `studio_tasks_wait` auto-claim in Live Session Mode) to lock the next queued task (`copywriting.create`, `copywriting.tweak`, `scene.generate`, `scene.prompts`, `listing.audit`, or `listing.full`) so parallel agents never double-work a product.
 3. **Build visual evidence:** Call `studio_product_build_contact_sheet` for the product. This generates `contact-sheet.jpg` (up to 48 deduplicated supplier photo tiles) and returns paths to any pinned sizing/dimension images.
 4. **Visually inspect EVERY image reference:** Open and inspect `contact-sheet.jpg` plus every pinned sizing image before writing copy or scene prompts. Ground all dimensions, materials, colors, counts, variations, and visible markings strictly in verified images and supplier notes—never invent specs.
 5. **Save & self-polish listing copy:** Call `studio_draft_save` using the active shop's voice, formatting rules, description structure, banned language list, and policy footer. Inspect the returned **Etsy / Google / Pinterest SEO Scorecard** (tag slots, multi-word tags, title SEO, search snippet opener, category depth, zero AI clichés, evidence & depth, buyer clarity footer). **Self-polish once** if `score < 85` or any warning/failed check appears.
 6. **Generate scenes (2-tier model):**
-   - **Tier 1 — Agents WITH native image generation (e.g., Antigravity):**
+   - **Tier 1 — Agents WITH native image generation (e.g., Antigravity with Nano Banana 3):**
      1. Call `studio_scene_prepare` to fetch the product reference photo path and shop slot blueprint (`DEFAULT_SCENE_SLOTS` / `ETSY_6_SCENE_SLOTS` or custom shop slots).
      2. Generate clean listing scenes using your native image generation tool, grounded strictly on the reference photo and slot prompt.
      3. Call `studio_scene_import_and_scrub` with `{ productId, scenes: [{ filePath, presetKey, prompt, altText, approved }] }`. Sharp strips EXIF/IPTC/XMP/C2PA metadata, records forensics, writes clean files to `./data/assets/`, and pushes a live SSE refresh to the user's browser.

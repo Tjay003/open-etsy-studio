@@ -7,6 +7,7 @@ import {
   assertZeroMetadataAndC2PA,
   closeStudioDb,
   createProduct,
+  createShop,
   enqueueTasks,
   getProductDetail,
   isAgentConnected,
@@ -14,6 +15,7 @@ import {
   type StudioDb,
   type StudioNotifyEvent,
 } from "@open-etsy-studio/core";
+import { startStudioServer } from "@open-etsy-studio/server";
 import {
   STUDIO_TOOLS,
   createToolContext,
@@ -70,9 +72,9 @@ describe("@open-etsy-studio/mcp tools end-to-end", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("exposes all 15 required studio_* tools", () => {
+  it("exposes all 16 required studio_* tools", () => {
     const names = STUDIO_TOOLS.map((tool) => tool.name);
-    expect(names).toHaveLength(15);
+    expect(names).toHaveLength(16);
     expect(names).toEqual([
       "studio_status",
       "studio_shop_list",
@@ -89,6 +91,7 @@ describe("@open-etsy-studio/mcp tools end-to-end", () => {
       "studio_tasks_list",
       "studio_tasks_claim",
       "studio_tasks_update",
+      "studio_tasks_wait",
     ]);
   });
 
@@ -437,7 +440,7 @@ describe("@open-etsy-studio/mcp tools end-to-end", () => {
     expect(events.filter((e) => e.type === "task.updated").length).toBeGreaterThanOrEqual(3);
   });
 
-  it("wires all 15 tools via registerStudioTools and formats successes and errors as MCP text content", async () => {
+  it("wires all 16 tools via registerStudioTools and formats successes and errors as MCP text content", async () => {
     const handlers = new Map<
       string,
       {
@@ -459,8 +462,9 @@ describe("@open-etsy-studio/mcp tools end-to-end", () => {
 
     registerStudioTools(mockServer, ctx);
 
-    expect(handlers.size).toBe(15);
+    expect(handlers.size).toBe(16);
     expect(handlers.has("studio_status")).toBe(true);
+    expect(handlers.has("studio_tasks_wait")).toBe(true);
     expect(handlers.get("studio_draft_save")?.schemaKeys).toContain("productId");
 
     const okResult = await handlers.get("studio_status")!.cb({
@@ -483,5 +487,106 @@ describe("@open-etsy-studio/mcp tools end-to-end", () => {
     const validationErr = await handlers.get("studio_shop_upsert")!.cb({});
     expect(validationErr.isError).toBe(true);
     expect(JSON.parse(validationErr.content[0].text).error).toMatch(/shop_name/i);
+  });
+
+  it("studio_tasks_wait falls back to SQLite polling to claim queued tasks and times out cleanly", async () => {
+    const shop = createShop(db, { shop_name: "Wait Shop", niche: "Prints" });
+    const created = await createProduct(db, {
+      shopId: shop.id,
+      title: "Linen Wall Print",
+      images: [],
+      autoQueueTask: false,
+      assetStore: ctx.assetStore,
+    });
+
+    const timedOut = (await runStudioTool(
+      "studio_tasks_wait",
+      { agentName: "SQLite Timeout Agent", timeoutSeconds: 0.15 },
+      ctx
+    )) as any;
+    expect(timedOut.mode).toBe("sqlite-poll");
+    expect(timedOut.status).toBe("timeout");
+    expect(timedOut.claimed).toBe(false);
+    expect(timedOut.task).toBeNull();
+
+    enqueueTasks(db, [
+      {
+        shopId: shop.id,
+        productId: created.product.id,
+        kind: "copywriting.create",
+      },
+    ]);
+
+    const waited = (await runStudioTool(
+      "studio_tasks_wait",
+      { agentName: "SQLite Claim Agent", timeoutSeconds: 2, autoClaim: true },
+      ctx
+    )) as any;
+    expect(waited.mode).toBe("sqlite-poll");
+    expect(waited.status).toBe("task");
+    expect(waited.claimed).toBe(true);
+    expect(waited.task.status).toBe("processing");
+    expect(waited.product?.id).toBe(created.product.id);
+    expect(waited.product?.title).toBe("Linen Wall Print");
+    expect(waited.shop?.shop_name).toBe("Wait Shop");
+    expect(events.some((e) => e.type === "task.updated")).toBe(true);
+  });
+
+  it("studio_tasks_wait wakes immediately via live HTTP bridge when a server is running", async () => {
+    const server = await startStudioServer({ dataDir: tmpDir, port: 0 });
+    try {
+      const shop = createShop(db, { shop_name: "HTTP Bridge Shop", niche: "Lighting" });
+      const created = await createProduct(db, {
+        shopId: shop.id,
+        title: "Brass Table Lamp",
+        images: [],
+        autoQueueTask: false,
+        assetStore: ctx.assetStore,
+      });
+
+      const waitPromise = runStudioTool(
+        "studio_tasks_wait",
+        {
+          agentName: "Antigravity HTTP Bridge",
+          capabilities: ["vision", "image_gen"],
+          timeoutSeconds: 5,
+          autoClaim: true,
+        },
+        ctx
+      ) as Promise<any>;
+
+      await new Promise((r) => setTimeout(r, 80));
+
+      const statusRes = await fetch(`${server.url}/api/status`);
+      expect(statusRes.ok).toBe(true);
+      const statusBody = (await statusRes.json()) as {
+        agentListening: boolean;
+        agentListenerCount: number;
+      };
+      expect(statusBody.agentListening).toBe(true);
+      expect(statusBody.agentListenerCount).toBe(1);
+
+      const enqueueRes = await fetch(`${server.url}/api/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          shopId: shop.id,
+          productIds: [created.product.id],
+          kind: "scene.generate",
+        }),
+      });
+      expect(enqueueRes.status).toBe(201);
+
+      const result = await waitPromise;
+      expect(result.mode).toBe("http-bridge");
+      expect(result.status).toBe("task");
+      expect(result.claimed).toBe(true);
+      expect(result.task.kind).toBe("scene.generate");
+      expect(result.task.status).toBe("processing");
+      expect(result.product?.title).toBe("Brass Table Lamp");
+      expect(result.shop?.shop_name).toBe("HTTP Bridge Shop");
+    } finally {
+      await server.close();
+    }
   });
 });

@@ -8,6 +8,12 @@ import {
 import { createStudioApp, type CreateStudioAppOptions } from "./app.js";
 
 export { createStudioApp, type CreateStudioAppOptions, type StudioAppContext } from "./app.js";
+export {
+  LiveBridgeHub,
+  type AgentListenerSnapshot,
+  type WaitForTaskOptions,
+  type WaitResult,
+} from "./bridge.js";
 export { StudioSseBus, SSE_KEEPALIVE_INTERVAL_MS, type StudioSseEvent } from "./sse.js";
 export { openBrowser } from "./launcher.js";
 
@@ -87,6 +93,9 @@ export async function startStudioServer(
         resolve({ server: instance, boundPort: info.port });
       }
     );
+    if ("requestTimeout" in instance) {
+      (instance as { requestTimeout: number }).requestTimeout = 0;
+    }
     instance.once("error", (err) => {
       if (!resolved) reject(err);
     });

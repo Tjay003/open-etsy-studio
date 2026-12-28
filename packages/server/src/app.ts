@@ -15,6 +15,7 @@ import {
   bulkSetListed,
   bulkSetTrashed,
   cancelAllQueuedTasks,
+  claimNextTask,
   cleanFileName,
   clearTaskHistory,
   cloneProductToShop,
@@ -38,6 +39,7 @@ import {
   getOrCreatePairingToken,
   getProductDetail,
   getSceneVariant,
+  getShop,
   HEIC_UPLOAD_MESSAGE,
   isAgentConnected,
   isSetupCompleted,
@@ -72,6 +74,7 @@ import {
   updateSceneVariant,
   updateShop,
   ValidationError,
+  type AgentTask,
   type AssetStore,
   type CreateProductImageInput,
   type ImageRole,
@@ -82,6 +85,7 @@ import {
   type TaskKind,
   type TaskStatus,
 } from "@open-etsy-studio/core";
+import { LiveBridgeHub } from "./bridge.js";
 import { SSE_KEEPALIVE_INTERVAL_MS, StudioSseBus } from "./sse.js";
 
 const DEFAULT_WEB_DIST_DIR = path.resolve(
@@ -101,6 +105,7 @@ export interface CreateStudioAppOptions {
   internalToken?: string;
   version?: string;
   sseBus?: StudioSseBus;
+  liveBridge?: LiveBridgeHub;
 }
 
 export interface StudioAppContext {
@@ -108,6 +113,7 @@ export interface StudioAppContext {
   db: StudioDb;
   assetStore: AssetStore;
   sseBus: StudioSseBus;
+  liveBridge: LiveBridgeHub;
   internalToken: string;
   dataDir: string;
   port: number;
@@ -351,6 +357,16 @@ const heartbeatSchema = z.object({
   note: z.string().optional().nullable(),
 });
 
+const agentWaitSchema = z.object({
+  agentName: z.string().trim().min(1).max(100).optional().default("Live Agent"),
+  capabilities: z.array(z.string().trim().min(1).max(60)).max(32).optional().default([]),
+  version: z.string().trim().max(40).nullable().optional(),
+  shopId: z.string().trim().min(1).nullable().optional(),
+  kind: z.string().trim().min(1).max(80).nullable().optional(),
+  timeoutMs: z.number().int().min(100).max(1_800_000).optional().default(240_000),
+  autoClaim: z.boolean().optional().default(true),
+});
+
 const shopBaseSchema = {
   niche: z.string().optional(),
   voice: z.string().optional(),
@@ -552,6 +568,48 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
   const assetStore = options.assetStore ?? createAssetStore(dataDir);
   const ownsSseBus = !options.sseBus;
   const sseBus = options.sseBus ?? new StudioSseBus();
+  const ownsLiveBridge = !options.liveBridge;
+  const liveBridge = options.liveBridge ?? new LiveBridgeHub();
+  const countQueuedTasks = () =>
+    (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM agent_tasks WHERE status = 'queued'")
+        .get() as { cnt: number }
+    ).cnt;
+  const countProcessingTasks = () =>
+    (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM agent_tasks WHERE status = 'processing'")
+        .get() as { cnt: number }
+    ).cnt;
+  const buildWaitTaskEnvelope = (task: AgentTask) => {
+    const detail = task.product_id
+      ? getProductDetail(db, task.product_id, { assetStore })
+      : null;
+    const shopRow = getShop(db, task.shop_id);
+    return {
+      product: detail
+        ? {
+            id: detail.product.id,
+            item_number: detail.product.item_number,
+            title: detail.product.title,
+            status: detail.product.status,
+            reference_image_id: detail.product.reference_image_id,
+            sizing_image_ids: detail.product.sizing_image_ids,
+            imageCount: detail.images.length,
+            draftCount: detail.drafts.length,
+            sceneCount: detail.variants.length,
+          }
+        : null,
+      shop: shopRow
+        ? {
+            id: shopRow.id,
+            shop_name: shopRow.shop_name,
+            niche: shopRow.niche,
+          }
+        : null,
+    };
+  };
   const webDistDir = options.webDistDir
     ? path.resolve(options.webDistDir)
     : DEFAULT_WEB_DIST_DIR;
@@ -641,18 +699,18 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
         cnt: number;
       }
     ).cnt;
-    const queuedTasksCount = (
-      db
-        .prepare("SELECT COUNT(*) AS cnt FROM agent_tasks WHERE status = 'queued'")
-        .get() as { cnt: number }
-    ).cnt;
+    const queuedTasksCount = countQueuedTasks();
+    const processingTasksCount = countProcessingTasks();
 
     return c.json({
       ok: true,
       setupCompleted: isSetupCompleted(db),
       activeShopId,
       shops,
-      agentConnected: isAgentConnected(db),
+      agentConnected: liveBridge.count > 0 || isAgentConnected(db),
+      agentListening: liveBridge.count > 0,
+      agentListenerCount: liveBridge.count,
+      agentListeners: liveBridge.list(),
       lastAgentHeartbeat: heartbeat?.lastSeenAt ?? null,
       agentHeartbeat: heartbeat,
       localToken: getOrCreatePairingToken(db),
@@ -663,6 +721,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
         drafts: draftsCount,
         scenes: scenesCount,
         queuedTasks: queuedTasksCount,
+        processingTasks: processingTasksCount,
       },
     });
   });
@@ -738,6 +797,11 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     }
     const body = notifySchema.parse(await c.req.json());
     sseBus.broadcast(body);
+    if (body.type === "task.queued") {
+      const kind =
+        typeof body.payload?.kind === "string" ? body.payload.kind : null;
+      liveBridge.notifyTaskQueued({ shopId: body.shopId ?? null, kind });
+    }
     return c.json({ ok: true });
   });
 
@@ -757,6 +821,97 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       },
     });
     return c.json({ ok: true, heartbeat, agentConnected: true });
+  });
+
+  app.post("/api/agent/wait", async (c) => {
+    const token = c.req.header("X-Studio-Token");
+    if (!tokensMatch(token, internalToken)) {
+      throw new UnauthorizedError("Invalid or missing X-Studio-Token");
+    }
+    const raw = await c.req.text();
+    const body = agentWaitSchema.parse(raw.trim() ? JSON.parse(raw) : {});
+
+    saveAgentHeartbeat(db, {
+      agentName: body.agentName,
+      capabilities: body.capabilities,
+      version: body.version ?? null,
+      note: "live-bridge",
+    });
+
+    const shopId = body.shopId ?? null;
+    const kind = body.kind ?? null;
+    const tryTakeTask = (): AgentTask | null => {
+      if (body.autoClaim) {
+        return claimNextTask(db, { shopId, kind });
+      }
+      return (
+        listTasks(db, { shopId, kind, status: "queued", limit: 1 })[0] ?? null
+      );
+    };
+
+    const result = await liveBridge.waitForTask<AgentTask>({
+      agentName: body.agentName,
+      capabilities: body.capabilities,
+      shopId,
+      kind,
+      timeoutMs: body.timeoutMs,
+      signal: c.req.raw.signal,
+      onCheck: tryTakeTask,
+      onHeartbeat: () => {
+        saveAgentHeartbeat(db, {
+          agentName: body.agentName,
+          capabilities: body.capabilities,
+          version: body.version ?? null,
+          note: "live-bridge",
+        });
+      },
+      onStateChange: () => {
+        sseBus.broadcast({
+          type: "agent.bridge",
+          payload: {
+            agentListening: liveBridge.count > 0,
+            listenerCount: liveBridge.count,
+            listeners: liveBridge.list(),
+          },
+        });
+      },
+    });
+
+    if (result.status === "task") {
+      const task = result.value;
+      if (body.autoClaim) {
+        sseBus.broadcast({
+          type: "task.updated",
+          shopId: task.shop_id,
+          productId: task.product_id,
+          taskId: task.id,
+          payload: {
+            status: task.status,
+            progressPercent: task.progress_percent,
+          },
+        });
+      }
+      return c.json({
+        status: "task",
+        claimed: body.autoClaim,
+        task,
+        ...buildWaitTaskEnvelope(task),
+        queuedRemaining: countQueuedTasks(),
+        serverUrl: runtimeServerUrl,
+        mode: "http-bridge",
+      });
+    }
+
+    return c.json({
+      status: result.status,
+      claimed: false,
+      task: null,
+      product: null,
+      shop: null,
+      queuedRemaining: countQueuedTasks(),
+      serverUrl: runtimeServerUrl,
+      mode: "http-bridge",
+    });
   });
 
   // ------------------------------------------------------------------
@@ -1433,6 +1588,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       taskId: tasks[0]?.id ?? null,
       payload: { count: tasks.length, kind: body.kind },
     });
+    liveBridge.notifyTaskQueued({ shopId: body.shopId, kind: body.kind });
     return c.json({ tasks, queued: tasks.length }, 201);
   });
 
@@ -1715,6 +1871,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
         productId: detail.product.id,
         taskId: taskIds[0] ?? null,
       });
+      liveBridge.notifyTaskQueued({ shopId: targetShopId, kind });
     }
 
     sseBus.broadcast({
@@ -1816,6 +1973,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
   });
 
   const close = () => {
+    if (ownsLiveBridge) liveBridge.close();
     if (ownsSseBus) sseBus.close();
     if (ownsDb) closeStudioDb(db);
   };
@@ -1825,6 +1983,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     db,
     assetStore,
     sseBus,
+    liveBridge,
     internalToken,
     dataDir,
     get port() {
