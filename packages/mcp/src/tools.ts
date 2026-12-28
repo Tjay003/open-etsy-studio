@@ -1034,60 +1034,73 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
         };
       }
 
+      const deadline = Date.now() + timeoutMs;
+      const MAX_HTTP_WAIT_CHUNK_MS = 240_000;
+
       if (discovery) {
-        const timeoutSignal = AbortSignal.timeout(timeoutMs + 10_000);
-        const signal = ctx.signal
-          ? AbortSignal.any([timeoutSignal, ctx.signal])
-          : timeoutSignal;
-        try {
-          const endpoint = `${discovery.url.replace(/\/+$/, "")}/api/agent/wait`;
-          const res = await fetch(endpoint, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Studio-Token": discovery.token,
-            },
-            body: JSON.stringify({
-              agentName: input.agentName,
-              capabilities: input.capabilities,
-              version: input.version ?? null,
-              shopId,
-              kind,
-              timeoutMs,
-              autoClaim: input.autoClaim,
-            }),
-            signal,
-          });
-          if (res.ok) {
-            return (await res.json()) as Record<string, unknown>;
+        const endpoint = `${discovery.url.replace(/\/+$/, "")}/api/agent/wait`;
+        while (!ctx.signal?.aborted) {
+          const remainingMs = Math.max(100, deadline - Date.now());
+          const chunkMs = Math.min(remainingMs, MAX_HTTP_WAIT_CHUNK_MS);
+          const timeoutSignal = AbortSignal.timeout(chunkMs + 15_000);
+          const signal = ctx.signal
+            ? AbortSignal.any([timeoutSignal, ctx.signal])
+            : timeoutSignal;
+          try {
+            const res = await fetch(endpoint, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Studio-Token": discovery.token,
+              },
+              body: JSON.stringify({
+                agentName: input.agentName,
+                capabilities: input.capabilities,
+                version: input.version ?? null,
+                shopId,
+                kind,
+                timeoutMs: chunkMs,
+                autoClaim: input.autoClaim,
+              }),
+              signal,
+            });
+            if (res.ok) {
+              const data = (await res.json()) as Record<string, unknown>;
+              if (data.status !== "timeout" || Date.now() >= deadline - 100) {
+                return data;
+              }
+              continue;
+            }
+            if (res.status !== 404 && res.status !== 502 && res.status !== 503) {
+              // Fall through only for unreachable/stale discovery or missing endpoint.
+              const text = await res.text().catch(() => "");
+              throw new Error(
+                `Live bridge returned HTTP ${res.status}${text ? `: ${text}` : ""}`
+              );
+            }
+            break;
+          } catch (err) {
+            if (ctx.signal?.aborted) {
+              return {
+                status: "aborted",
+                claimed: false,
+                task: null,
+                product: null,
+                shop: null,
+                queuedRemaining: getTaskStatusCounts(ctx.db).queued,
+                serverUrl: discovery.url,
+                mode: "http-bridge",
+              };
+            }
+            if (
+              err instanceof Error &&
+              err.message.startsWith("Live bridge returned HTTP ")
+            ) {
+              throw err;
+            }
+            // Server unreachable or stale server.json — fall back to SQLite polling.
+            break;
           }
-          if (res.status !== 404 && res.status !== 502 && res.status !== 503) {
-            // Fall through only for unreachable/stale discovery or missing endpoint.
-            const text = await res.text().catch(() => "");
-            throw new Error(
-              `Live bridge returned HTTP ${res.status}${text ? `: ${text}` : ""}`
-            );
-          }
-        } catch (err) {
-          if (ctx.signal?.aborted) {
-            return {
-              status: "aborted",
-              claimed: false,
-              task: null,
-              product: null,
-              shop: null,
-              queuedRemaining: getTaskStatusCounts(ctx.db).queued,
-              serverUrl: discovery.url,
-              mode: "http-bridge",
-            };
-          }
-          if (
-            err instanceof Error &&
-            err.message.startsWith("Live bridge returned HTTP ")
-          ) {
-            throw err;
-          }
-          // Server unreachable or stale server.json — fall back to SQLite polling.
         }
       }
 
@@ -1098,7 +1111,6 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
         note: "sqlite-wait",
       });
 
-      const deadline = Date.now() + timeoutMs;
       while (true) {
         if (ctx.signal?.aborted) {
           return {
