@@ -121,7 +121,7 @@ export async function startStudioServer(
   const close = async () => {
     if (closed) return;
     closed = true;
-    removeServerDiscovery(dataDir);
+    removeServerDiscovery(ctx.dataDir);
     ctx.close();
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
@@ -132,7 +132,9 @@ export async function startStudioServer(
     url,
     port: boundPort,
     host,
-    dataDir,
+    get dataDir() {
+      return ctx.dataDir;
+    },
     token: ctx.internalToken,
     server,
     close,

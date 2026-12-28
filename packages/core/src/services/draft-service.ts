@@ -18,6 +18,7 @@ import {
 } from "../copywriting/sibling-overlap.js";
 import {
   validateCopywritingDraft,
+  type ListingEvidenceV1,
   type ListingValidationIssueV1,
   type ReviewStatus,
 } from "../domain/etsy-rules.js";
@@ -36,6 +37,7 @@ export interface ListingDraft {
   review_status: ReviewStatus;
   quality_score: number;
   quality_report: ListingQualityReport | null;
+  evidence: ListingEvidenceV1[];
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -47,6 +49,7 @@ export interface SaveDraftInput {
   description: string;
   tags: string[];
   category: string;
+  evidence?: ListingEvidenceV1[];
   evidenceCount?: number;
   createdBy?: string;
   reviewStatus?: ReviewStatus;
@@ -57,6 +60,7 @@ export interface UpdateDraftInput {
   description?: string;
   tags?: string[];
   category?: string;
+  evidence?: ListingEvidenceV1[];
   evidenceCount?: number;
   reviewStatus?: ReviewStatus;
 }
@@ -74,6 +78,10 @@ function mapDraftRow(row: ListingDraftRow): ListingDraft {
     row.quality_report_json,
     null
   );
+  const evidence = safeJsonParse<ListingEvidenceV1[]>(
+    row.evidence_json,
+    []
+  );
   return {
     id: row.id,
     product_id: row.product_id,
@@ -88,6 +96,7 @@ function mapDraftRow(row: ListingDraftRow): ListingDraft {
       report && typeof report.score === "number" && Array.isArray(report.checks)
         ? report
         : null,
+    evidence: Array.isArray(evidence) ? evidence : [],
     created_by: row.created_by,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -180,7 +189,7 @@ function evaluateDraftPayload(
     category: payload.category,
     evidenceCount,
     policyFooter,
-    requirePolicyFooter: policyFooter.length > 0,
+    requirePolicyFooter: Boolean(shop.require_policy_footer) && policyFooter.length > 0,
   });
 
   const validationIssues = validateCopywritingDraft(
@@ -267,9 +276,9 @@ export function saveDraft(
     db.prepare(
       `INSERT INTO listing_drafts (
         id, product_id, version, title, description, tags_json, category,
-        review_status, quality_score, quality_report_json, created_by,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        review_status, quality_score, quality_report_json, evidence_json,
+        created_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       product.id,
@@ -281,6 +290,7 @@ export function saveDraft(
       reviewStatus,
       qualityReport.score,
       JSON.stringify(qualityReport),
+      JSON.stringify(Array.isArray(input.evidence) ? input.evidence : []),
       input.createdBy?.trim() || "agent",
       now,
       now
@@ -338,6 +348,8 @@ export function updateDraft(
     });
 
   const now = nowIso();
+  const nextEvidence =
+    patch.evidence !== undefined ? patch.evidence : current.evidence;
   db.prepare(
     `UPDATE listing_drafts SET
       title = ?,
@@ -347,6 +359,7 @@ export function updateDraft(
       review_status = ?,
       quality_score = ?,
       quality_report_json = ?,
+      evidence_json = ?,
       updated_at = ?
     WHERE id = ?`
   ).run(
@@ -357,6 +370,7 @@ export function updateDraft(
     reviewStatus,
     qualityReport.score,
     JSON.stringify(qualityReport),
+    JSON.stringify(Array.isArray(nextEvidence) ? nextEvidence : []),
     now,
     draftId
   );
@@ -395,11 +409,9 @@ export function approveDraft(
     ).run(draftId, now, product.id, draftId);
 
     const nextStatus = resolveStatusAfterDraftApproval(product.status);
-    db.prepare("UPDATE products SET status = ?, updated_at = ? WHERE id = ?").run(
-      nextStatus,
-      now,
-      product.id
-    );
+    db.prepare(
+      "UPDATE products SET status = ?, last_synced_at = NULL, updated_at = ? WHERE id = ?"
+    ).run(nextStatus, now, product.id);
 
     return { draft: getDraft(db, draftId)!, productStatus: nextStatus };
   });

@@ -284,3 +284,18 @@ export function clearTaskHistory(
         .run();
   return Number(result.changes);
 }
+
+export function retryTask(db: StudioDb, taskId: string): AgentTask {
+  const existing = getTask(db, taskId);
+  if (!existing) throw new NotFoundError("Task");
+  const [created] = enqueueTasks(db, [
+    {
+      shopId: existing.shop_id,
+      productId: existing.product_id,
+      kind: existing.kind,
+      payload: existing.payload,
+      progressMessage: "Retried task.",
+    },
+  ]);
+  return created!;
+}

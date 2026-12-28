@@ -18,9 +18,11 @@ import {
   createShop,
   getActiveShop,
   getActiveShopId,
+  getDefaultRepoRoot,
   getOrCreatePairingToken,
   getProductDetail,
   getShop,
+  getStudioConfigPath,
   importSceneFromFilePath,
   isAgentConnected,
   isSetupCompleted,
@@ -33,6 +35,7 @@ import {
   requireShop,
   resolveDataDir,
   resolveEffectiveSceneSlots,
+  resolveExportDir,
   resolveShopPricing,
   saveAgentHeartbeat,
   saveDraft,
@@ -41,6 +44,7 @@ import {
   updateShop,
   updateTask,
   type AssetStore,
+  type ListingEvidenceV1,
   type StudioDb,
   type StudioNotifyEvent,
 } from "@open-etsy-studio/core";
@@ -292,6 +296,9 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
         })),
         stats,
         dataDir: ctx.dataDir,
+        exportDir: resolveExportDir(),
+        repoRoot: getDefaultRepoRoot(),
+        configPath: getStudioConfigPath(),
         serverUrl: discovery?.url ?? null,
         localTokenHint: pairingToken ? "configured" : "missing",
       };
@@ -359,6 +366,7 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
         .max(120)
         .optional()
         .describe("Shop name (required when creating a new shop)."),
+      tagline: z.string().max(240).optional(),
       niche: z.string().max(300).optional(),
       voice: z.string().max(4000).optional(),
       brand_profile: z.string().max(4000).optional(),
@@ -367,10 +375,13 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
       description_structure: z.string().max(4000).optional(),
       banned_language: z.string().max(4000).optional(),
       policy_footer: z.string().max(4000).optional(),
+      require_policy_footer: z.boolean().optional(),
+      google_sheets_webhook_url: z.string().max(1000).optional(),
       scene_design_theme: z.string().max(2000).optional(),
       scene_slots: SceneSlotsSchema.optional(),
       pricing_markup_multiplier: z.number().positive().nullable().optional(),
       pricing_rounding: z.enum(PRICING_ROUNDING_OPTIONS).nullable().optional(),
+      next_item_number: z.number().int().min(1).optional(),
       activate: z
         .boolean()
         .optional()
@@ -384,6 +395,7 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
       if (existing && input.id) {
         shop = updateShop(ctx.db, input.id, {
           shop_name: input.shop_name,
+          tagline: input.tagline,
           niche: input.niche,
           voice: input.voice,
           brand_profile: input.brand_profile,
@@ -392,10 +404,13 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
           description_structure: input.description_structure,
           banned_language: input.banned_language,
           policy_footer: input.policy_footer,
+          require_policy_footer: input.require_policy_footer,
+          google_sheets_webhook_url: input.google_sheets_webhook_url,
           scene_design_theme: input.scene_design_theme,
           scene_slots: input.scene_slots,
           pricing_markup_multiplier: input.pricing_markup_multiplier,
           pricing_rounding: input.pricing_rounding,
+          next_item_number: input.next_item_number,
         });
         action = "updated";
       } else {
@@ -405,6 +420,7 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
         shop = createShop(ctx.db, {
           id: input.id,
           shop_name: input.shop_name,
+          tagline: input.tagline,
           niche: input.niche,
           voice: input.voice,
           brand_profile: input.brand_profile,
@@ -413,10 +429,13 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
           description_structure: input.description_structure,
           banned_language: input.banned_language,
           policy_footer: input.policy_footer,
+          require_policy_footer: input.require_policy_footer,
+          google_sheets_webhook_url: input.google_sheets_webhook_url,
           scene_design_theme: input.scene_design_theme,
           scene_slots: input.scene_slots,
           pricing_markup_multiplier: input.pricing_markup_multiplier,
           pricing_rounding: input.pricing_rounding,
+          next_item_number: input.next_item_number,
           setActive: input.activate,
         });
         action = "created";
@@ -555,6 +574,7 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
       description: z.string().trim().min(1).max(20000),
       tags: z.array(z.string().trim()).max(20),
       category: z.string().trim().max(300),
+      evidence: z.array(z.record(z.unknown())).max(100).optional(),
       evidenceCount: z.number().int().min(0).max(500).optional(),
       createdBy: z.string().trim().min(1).max(80).optional().default("agent"),
       reviewStatus: z.enum(["needs_review", "approved", "rejected"]).optional(),
@@ -566,6 +586,7 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
         description: input.description,
         tags: input.tags,
         category: input.category,
+        evidence: input.evidence as ListingEvidenceV1[] | undefined,
         evidenceCount: input.evidenceCount,
         createdBy: input.createdBy,
         reviewStatus: input.reviewStatus,

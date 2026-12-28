@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS shops (
   id TEXT PRIMARY KEY,
   shop_name TEXT NOT NULL,
+  tagline TEXT NOT NULL DEFAULT '',
   niche TEXT NOT NULL DEFAULT '',
   voice TEXT NOT NULL DEFAULT '',
   brand_profile TEXT NOT NULL DEFAULT '',
@@ -18,10 +19,13 @@ CREATE TABLE IF NOT EXISTS shops (
   description_structure TEXT NOT NULL DEFAULT '',
   banned_language TEXT NOT NULL DEFAULT '',
   policy_footer TEXT NOT NULL DEFAULT '',
+  require_policy_footer INTEGER NOT NULL DEFAULT 0,
+  google_sheets_webhook_url TEXT NOT NULL DEFAULT '',
   scene_design_theme TEXT NOT NULL DEFAULT '',
   scene_slots_json TEXT NOT NULL DEFAULT '[]',
   pricing_markup_multiplier REAL,
   pricing_rounding TEXT NOT NULL DEFAULT 'none',
+  next_item_number INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -45,6 +49,7 @@ CREATE TABLE IF NOT EXISTS products (
   sizing_image_ids_json TEXT NOT NULL DEFAULT '[]',
   edited_photos_ready INTEGER NOT NULL DEFAULT 0,
   origin_product_id TEXT,
+  last_synced_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(shop_id, item_number)
@@ -75,6 +80,7 @@ CREATE TABLE IF NOT EXISTS listing_drafts (
   review_status TEXT NOT NULL DEFAULT 'needs_review',
   quality_score INTEGER NOT NULL DEFAULT 0,
   quality_report_json TEXT NOT NULL DEFAULT '{}',
+  evidence_json TEXT NOT NULL DEFAULT '[]',
   created_by TEXT NOT NULL DEFAULT 'agent',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -132,8 +138,36 @@ CREATE INDEX IF NOT EXISTS idx_agent_tasks_status ON agent_tasks(status, created
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_product ON agent_tasks(product_id, created_at DESC);
 `;
 
+function ensureColumns(db: DatabaseSync): void {
+  const migrations: Array<{ table: string; column: string; ddl: string }> = [
+    { table: "shops", column: "tagline", ddl: "TEXT NOT NULL DEFAULT ''" },
+    { table: "shops", column: "require_policy_footer", ddl: "INTEGER NOT NULL DEFAULT 0" },
+    { table: "shops", column: "google_sheets_webhook_url", ddl: "TEXT NOT NULL DEFAULT ''" },
+    { table: "shops", column: "next_item_number", ddl: "INTEGER NOT NULL DEFAULT 1" },
+    { table: "products", column: "last_synced_at", ddl: "TEXT" },
+    { table: "listing_drafts", column: "evidence_json", ddl: "TEXT NOT NULL DEFAULT '[]'" },
+  ];
+
+  const cache = new Map<string, Set<string>>();
+  for (const m of migrations) {
+    let cols = cache.get(m.table);
+    if (!cols) {
+      const info = db
+        .prepare(`PRAGMA table_info(${m.table})`)
+        .all() as Array<{ name: string }>;
+      cols = new Set(info.map((c) => c.name));
+      cache.set(m.table, cols);
+    }
+    if (!cols.has(m.column)) {
+      db.exec(`ALTER TABLE ${m.table} ADD COLUMN ${m.column} ${m.ddl}`);
+      cols.add(m.column);
+    }
+  }
+}
+
 export function initializeSchema(db: DatabaseSync): void {
   db.exec(SCHEMA_SQL);
+  ensureColumns(db);
 
   const insertSetting = db.prepare(
     "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)"
@@ -166,6 +200,7 @@ export function newId(prefix?: string): string {
 export interface ShopRow {
   id: string;
   shop_name: string;
+  tagline: string;
   niche: string;
   voice: string;
   brand_profile: string;
@@ -174,10 +209,13 @@ export interface ShopRow {
   description_structure: string;
   banned_language: string;
   policy_footer: string;
+  require_policy_footer: number;
+  google_sheets_webhook_url: string;
   scene_design_theme: string;
   scene_slots_json: string;
   pricing_markup_multiplier: number | null;
   pricing_rounding: string;
+  next_item_number: number;
   created_at: string;
   updated_at: string;
 }
@@ -201,6 +239,7 @@ export interface ProductRow {
   sizing_image_ids_json: string;
   edited_photos_ready: number;
   origin_product_id: string | null;
+  last_synced_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -230,6 +269,7 @@ export interface ListingDraftRow {
   review_status: string;
   quality_score: number;
   quality_report_json: string;
+  evidence_json: string;
   created_by: string;
   created_at: string;
   updated_at: string;

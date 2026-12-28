@@ -30,11 +30,11 @@ No Docker, no Supabase, no cloud bill, and no LLM/image API keys are required.
 When the user asks to **"run etsy listing studio"** (two-way Browser ↔ Agent mode):
 1. Ensure built (`pnpm build` if `dist/` is missing) and launch the server in the background (`pnpm studio` or `node packages/server/dist/cli.js --no-open`).
 2. Start the blocking bridge listener in the background via `studio-cli wait` (`node packages/mcp/dist/cli.js wait --agent "<AgentName>" --capabilities vision,image_gen`) or MCP `studio_tasks_wait`. It parks on `POST /api/agent/wait` (with SQLite poll fallback) and flips the UI to **Live Session Listening**.
-3. Whenever a browser click queues a task, the listener wakes immediately and auto-claims it. Execute the grounded workflow below, push live progress with `studio_tasks_update`, mark `completed`, and **re-arm `wait`** for the next click.
+3. Whenever a browser click queues a task, the listener wakes immediately and auto-claims it. **Per-Product Fresh Subagent Rule (Mandatory):** the parent session acts strictly as a lean **Live Session Coordinator** and MUST spawn a **fresh subagent per product** (`invoke_subagent` with `TypeName: "self"`, e.g. role `Product #001 Worker`, or `Shop Theme Analyzer` for `shop.analyze_theme` / `shop.analyze_slot_theme` tasks) so every product runs with isolated, clean context and zero cross-product carryover. The subagent runs the full grounded workflow below, pushes live progress via `studio_tasks_update`, marks `completed` (or `failed`), and returns a short summary. Immediately **re-arm `wait`** after dispatching (max 3 concurrent product workers).
 
 ## Grounded Agent Workflow
 
-Follow this exact sequence whenever processing queued work from Open Etsy Studio (see also `.agents/skills/open-etsy-studio/SKILL.md`):
+Follow this exact sequence whenever processing queued work from Open Etsy Studio (see also `.agents/skills/open-etsy-studio/SKILL.md`). Always run each product inside its own fresh subagent (and keep the parent session as a lightweight coordinator):
 
 1. **Check status:** Call `studio_status` to confirm the local database path, active shop profile, and server health (also refreshes the agent heartbeat dot in the UI).
 2. **List & claim a task:** Call `studio_tasks_list` and `studio_tasks_claim` (or let `studio_tasks_wait` auto-claim in Live Session Mode) to lock the next queued task (`copywriting.create`, `copywriting.tweak`, `scene.generate`, `scene.prompts`, `listing.audit`, or `listing.full`) so parallel agents never double-work a product.

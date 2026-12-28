@@ -86,6 +86,7 @@ export interface Product {
   sizing_image_ids: string[];
   edited_photos_ready: boolean;
   origin_product_id: string | null;
+  last_synced_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -257,6 +258,7 @@ function mapProductRow(row: ProductRow): Product {
       : [],
     edited_photos_ready: Boolean(row.edited_photos_ready),
     origin_product_id: row.origin_product_id,
+    last_synced_at: row.last_synced_at ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -293,7 +295,16 @@ function computeNextItemNumber(db: StudioDb, shopId: string): number {
       "SELECT COALESCE(MAX(item_number), 0) AS max_num FROM products WHERE shop_id = ?"
     )
     .get(shopId) as { max_num: number };
-  return (row?.max_num ?? 0) + 1;
+  const shopRow = db
+    .prepare("SELECT next_item_number FROM shops WHERE id = ?")
+    .get(shopId) as { next_item_number?: number } | undefined;
+  const floor =
+    typeof shopRow?.next_item_number === "number" &&
+    Number.isInteger(shopRow.next_item_number) &&
+    shopRow.next_item_number >= 1
+      ? shopRow.next_item_number
+      : 1;
+  return Math.max(floor, (row?.max_num ?? 0) + 1);
 }
 
 function listSiblingShopNames(
@@ -707,6 +718,10 @@ export async function createProduct(
         now
       );
 
+      db.prepare(
+        "UPDATE shops SET next_item_number = MAX(next_item_number, ?), updated_at = ? WHERE id = ?"
+      ).run(itemNumber + 1, now, shop.id);
+
       const imgStmt = db.prepare(
         `INSERT INTO product_images (
           id, product_id, role, sort_index, local_path, remote_url,
@@ -769,6 +784,14 @@ export function updateProduct(
       ? extractAliExpressId(nextSourceUrl) || (nextSourceUrl || null)
       : current.source_key;
 
+  const shouldClearSync =
+    patch.title !== undefined ||
+    patch.status !== undefined ||
+    patch.quotation_price !== undefined ||
+    patch.aliexpress_price !== undefined ||
+    patch.custom_listing_price !== undefined ||
+    patch.edited_photos_ready !== undefined;
+
   db.prepare(
     `UPDATE products SET
       title = ?,
@@ -784,6 +807,7 @@ export function updateProduct(
       sizing_image_ids_json = ?,
       edited_photos_ready = ?,
       trashed_at = ?,
+      last_synced_at = ?,
       updated_at = ?
     WHERE id = ?`
   ).run(
@@ -818,6 +842,7 @@ export function updateProduct(
         ? 1
         : 0,
     patch.trashed_at !== undefined ? patch.trashed_at : current.trashed_at,
+    shouldClearSync ? null : current.last_synced_at,
     nowIso(),
     productId
   );
@@ -910,6 +935,50 @@ export function bulkDeleteForever(
     if (deleteProductForever(db, id, options).deleted) deleted += 1;
   }
   return deleted;
+}
+
+export function bulkApproveDrafts(
+  db: StudioDb,
+  productIds: readonly string[]
+): { approvedIds: string[]; skippedIds: string[] } {
+  const approvedIds: string[] = [];
+  const skippedIds: string[] = [];
+  const now = nowIso();
+
+  withTransaction(db, () => {
+    for (const productId of productIds) {
+      const prod = db
+        .prepare("SELECT id, status, trashed_at FROM products WHERE id = ?")
+        .get(productId) as
+        | { id: string; status: string; trashed_at: string | null }
+        | undefined;
+      if (!prod || prod.trashed_at) {
+        skippedIds.push(productId);
+        continue;
+      }
+
+      const latest = getLatestDraft(db, productId);
+      if (!latest) {
+        skippedIds.push(productId);
+        continue;
+      }
+
+      db.prepare(
+        `UPDATE listing_drafts
+         SET review_status = CASE WHEN id = ? THEN 'approved' ELSE 'needs_review' END,
+             updated_at = ?
+         WHERE product_id = ? AND (id = ? OR review_status = 'approved')`
+      ).run(latest.id, now, productId, latest.id);
+
+      const nextStatus = prod.status === "published" ? "published" : "approved";
+      db.prepare(
+        "UPDATE products SET status = ?, last_synced_at = NULL, updated_at = ? WHERE id = ?"
+      ).run(nextStatus, now, productId);
+      approvedIds.push(productId);
+    }
+  });
+
+  return { approvedIds, skippedIds };
 }
 
 export function resetBuilt(
@@ -1030,6 +1099,10 @@ export function cloneProductToShop(
         now,
         now
       );
+
+      db.prepare(
+        "UPDATE shops SET next_item_number = MAX(next_item_number, ?), updated_at = ? WHERE id = ?"
+      ).run(nextItemNum + 1, now, targetShop.id);
 
       const imgStmt = db.prepare(
         `INSERT INTO product_images (

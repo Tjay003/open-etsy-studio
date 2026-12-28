@@ -32,8 +32,31 @@ export function buildAgentScenesPrompt(product: ProductListItem, shopName?: stri
   ].join("\n");
 }
 
+export function buildLiveBridgeCommand(repoHint = "/path/to/open-etsy-studio", dataDir?: string | null): string {
+  const normalizedRoot = repoHint.replace(/\\/g, "/").replace(/\/+$/, "");
+  const cliPath = `${normalizedRoot}/packages/mcp/dist/cli.js`;
+  const dataFlag = dataDir ? ` --data-dir "${dataDir.replace(/\\/g, "/")}"` : "";
+  return `node "${cliPath}" wait --agent "Antigravity" --capabilities vision,image_gen${dataFlag}`;
+}
+
+export function buildAgentThemeAnalyzePrompt(
+  shopName: string,
+  imagePaths: readonly string[],
+  slotLabel?: string | null,
+): string {
+  const target = slotLabel ? `custom slot "${slotLabel}"` : `global Scene Design Theme`;
+  return [
+    `Inspect these inspiration image(s) for Etsy shop "${shopName}" and write a concise 2-4 line reusable ${target}:`,
+    ...imagePaths.map((p) => `- ${p}`),
+    "",
+    "Capture lighting, surfaces/textures, props/styling accents, and color palette/mood.",
+    "Do NOT mention specific product nouns (no mug, lamp, jewelry, etc.) so it stays reusable.",
+  ].join("\n");
+}
+
 export function buildMcpConfigJson(repoHint = "/path/to/open-etsy-studio", client: "antigravity" | "claude" | "cursor" | "codex") {
-  const serverPath = `${repoHint}/packages/mcp/dist/server.js`;
+  const normalizedRoot = repoHint.replace(/\\/g, "/").replace(/\/+$/, "");
+  const serverPath = `${normalizedRoot}/packages/mcp/dist/server.js`;
   if (client === "codex") {
     return `[mcp_servers.open-etsy-studio]\ncommand = "node"\nargs = ["${serverPath}"]\n`;
   }

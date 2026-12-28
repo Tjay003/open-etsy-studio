@@ -1,7 +1,9 @@
-import { useState, type ReactNode } from "react";
-import { NavLink } from "react-router-dom";
+import { useEffect, useState, type ReactNode } from "react";
+import { NavLink, useLocation } from "react-router-dom";
 import {
   Bot,
+  ChevronDown,
+  ChevronUp,
   FolderKanban,
   HardDrive,
   ListChecks,
@@ -9,6 +11,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PlusCircle,
+  Sheet,
   ShieldCheck,
   Store,
 } from "lucide-react";
@@ -25,13 +28,20 @@ export interface AppShellProps {
   children: ReactNode;
 }
 
-const NAV_ITEMS = [
+const SHOW_SETUP_STORAGE_KEY = "oes_show_setup";
+const SETUP_ROUTES = ["/scrubber", "/shop-profiles", "/agent"];
+
+const DAILY_NAV_ITEMS = [
   { to: "/harvest", label: "1. Add Products", icon: PlusCircle },
   { to: "/catalog", label: "2. My Products", icon: FolderKanban },
   { to: "/studio", label: "3. Listing Notebook", icon: NotebookPen },
-  { to: "/scrubber", label: "4. Photo Cleaner", icon: ShieldCheck },
+  { to: "/sheets", label: "4. Export & Sheets", icon: Sheet },
+];
+
+const SETUP_NAV_ITEMS = [
+  { to: "/scrubber", label: "Photo Cleaner", icon: ShieldCheck },
   { to: "/shop-profiles", label: "Shop Rules", icon: Store },
-  { to: "/agent", label: "Agent Setup", icon: Bot },
+  { to: "/agent", label: "Agent & Storage", icon: Bot },
 ];
 
 export function AppShell({
@@ -43,7 +53,34 @@ export function AppShell({
   onOpenQueue,
   children,
 }: AppShellProps) {
+  const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
+  const [showSetup, setShowSetup] = useState(false);
+
+  useEffect(() => {
+    try {
+      setShowSetup(window.localStorage.getItem(SHOW_SETUP_STORAGE_KEY) === "true");
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const onSetupRoute = SETUP_ROUTES.some(
+    (route) => location.pathname === route || location.pathname.startsWith(`${route}/`),
+  );
+  const setupVisible = collapsed || showSetup || onSetupRoute;
+
+  const toggleSetup = () => {
+    setShowSetup((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SHOW_SETUP_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   return (
     <div className="flex min-h-screen bg-bg text-ink">
@@ -88,27 +125,69 @@ export function AppShell({
           </div>
         )}
 
-        <nav aria-label="Studio navigation" className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                title={collapsed ? item.label : undefined}
-                className={({ isActive }) =>
-                  `flex min-h-[40px] items-center gap-2.5 rounded-control border px-2.5 text-xs font-bold transition ${
-                    isActive
-                      ? "border-line bg-accent text-accent-on shadow-hard-xs"
-                      : "border-transparent text-ink hover:border-hair hover:bg-card"
-                  } ${collapsed ? "justify-center px-0" : ""}`
-                }
+        <nav aria-label="Studio navigation" className="flex-1 space-y-3 overflow-y-auto px-2 py-3">
+          <div className="space-y-1">
+            {!collapsed && <div className="mono-head px-2 pb-0.5">Daily Work</div>}
+            {DAILY_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  title={collapsed ? item.label : undefined}
+                  className={({ isActive }) =>
+                    `flex min-h-[40px] items-center gap-2.5 rounded-control border px-2.5 text-xs font-bold transition ${
+                      isActive
+                        ? "border-line bg-accent text-accent-on shadow-hard-xs"
+                        : "border-transparent text-ink hover:border-hair hover:bg-card"
+                    } ${collapsed ? "justify-center px-0" : ""}`
+                  }
+                >
+                  <Icon size={16} className="shrink-0" aria-hidden="true" />
+                  {!collapsed && <span className="truncate">{item.label}</span>}
+                </NavLink>
+              );
+            })}
+          </div>
+
+          <div className="border-t border-hair pt-2">
+            {!collapsed && (
+              <button
+                type="button"
+                aria-expanded={setupVisible}
+                onClick={toggleSetup}
+                className="mb-1 flex min-h-[34px] w-full cursor-pointer items-center justify-between rounded-control px-2 text-[11px] font-bold text-muted hover:bg-card hover:text-ink"
               >
-                <Icon size={16} className="shrink-0" aria-hidden="true" />
-                {!collapsed && <span className="truncate">{item.label}</span>}
-              </NavLink>
-            );
-          })}
+                <span>{setupVisible ? "Hide Setup Tabs" : "Show Setup Tabs"}</span>
+                {setupVisible ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+            )}
+            {setupVisible && (
+              <div className="space-y-1">
+                {!collapsed && <div className="mono-head px-2 pb-0.5">Shop Setup</div>}
+                {SETUP_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <NavLink
+                      key={item.to}
+                      to={item.to}
+                      title={collapsed ? item.label : undefined}
+                      className={({ isActive }) =>
+                        `flex min-h-[38px] items-center gap-2.5 rounded-control border px-2.5 text-xs font-bold transition ${
+                          isActive
+                            ? "border-line bg-accent text-accent-on shadow-hard-xs"
+                            : "border-transparent text-ink hover:border-hair hover:bg-card"
+                        } ${collapsed ? "justify-center px-0" : ""}`
+                      }
+                    >
+                      <Icon size={16} className="shrink-0" aria-hidden="true" />
+                      {!collapsed && <span className="truncate">{item.label}</span>}
+                    </NavLink>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </nav>
 
         <div className="space-y-2 border-t border-hair p-3">

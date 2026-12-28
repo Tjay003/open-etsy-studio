@@ -1,4 +1,5 @@
 import type {
+  ListingEvidenceV1,
   ListingExportRow,
   ListingQualityReport,
   PricingRounding,
@@ -9,6 +10,7 @@ import type {
 export interface ShopRecord {
   id: string;
   shop_name: string;
+  tagline?: string;
   niche: string;
   voice: string;
   brand_profile: string;
@@ -17,11 +19,14 @@ export interface ShopRecord {
   description_structure: string;
   banned_language: string;
   policy_footer: string;
+  require_policy_footer?: boolean;
+  google_sheets_webhook_url?: string;
   scene_design_theme: string;
   scene_slots_json?: string;
   scene_slots?: SceneSlotConfig[];
   pricing_markup_multiplier: number | null;
   pricing_rounding: PricingRounding;
+  next_item_number?: number;
   created_at: string;
   updated_at: string;
 }
@@ -51,6 +56,26 @@ export interface AgentHeartbeatInfo {
   note?: string | null;
 }
 
+export interface StorageInspection {
+  path: string;
+  exists: boolean;
+  isDirectory: boolean;
+  writable: boolean;
+  hasStudioDb: boolean;
+  hasAssetsDir: boolean;
+  assetFileCount: number;
+  error?: string;
+}
+
+export interface StorageConfigInfo {
+  dataDir: string;
+  exportDir: string | null;
+  repoRoot: string;
+  configPath: string;
+  dataDirSource: "flag" | "env" | "config" | "default";
+  inspection: StorageInspection;
+}
+
 export interface StudioStatus {
   ok: boolean;
   setupCompleted: boolean;
@@ -64,6 +89,10 @@ export interface StudioStatus {
   agentHeartbeat?: AgentHeartbeatInfo | null;
   localToken: string;
   dataDir: string;
+  exportDir?: string | null;
+  repoRoot?: string;
+  configPath?: string;
+  dataDirSource?: "flag" | "env" | "config" | "default";
   serverUrl: string;
   stats: StudioStats;
 }
@@ -77,7 +106,7 @@ export interface StudioEventPayload {
 }
 
 export type ProductStatus = "draft" | "approved" | "published" | string;
-export type ProductFilterStatus = "all" | "draft" | "approved" | "published" | "trashed";
+export type ProductFilterStatus = "all" | "draft" | "approved" | "published" | "needs_flow" | "trashed";
 
 export interface DraftRecord {
   id: string;
@@ -92,6 +121,7 @@ export interface DraftRecord {
   quality_score: number | null;
   quality_report_json?: string | null;
   quality_report?: ListingQualityReport | null;
+  evidence?: ListingEvidenceV1[];
   created_by?: string;
   created_at: string;
   updated_at: string;
@@ -227,6 +257,7 @@ export interface ProductListItem {
   sizing_image_ids?: string[];
   edited_photos_ready?: boolean | number;
   origin_product_id: string | null;
+  last_synced_at?: string | null;
   created_at: string;
   updated_at: string;
   imageCounts?: {
@@ -289,7 +320,7 @@ export interface ScrubberResultItem {
   audit: ScrubAudit;
 }
 
-export type { ListingExportRow };
+export type { ListingEvidenceV1, ListingExportRow };
 
 export function parseTags(draft: DraftRecord | null | undefined): string[] {
   if (!draft) return [];

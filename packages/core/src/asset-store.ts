@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ValidationError } from "./errors.js";
+import { getDefaultRepoRoot, readStudioConfig } from "./storage-config.js";
 
 export interface ServerDiscoveryInfo {
   url: string;
@@ -23,10 +24,21 @@ export interface AssetStore {
   statAsset(relPath: string): { size: number; mtimeMs: number } | null;
 }
 
-/** Resolves the Studio data directory from override, env var, or `./data`. */
+/**
+ * Resolves the Studio data directory from:
+ * 1. Explicit override (`--data-dir`)
+ * 2. `OPEN_ETSY_STUDIO_DATA_DIR` environment variable
+ * 3. Saved `dataDir` in `~/.open-etsy-studio/config.json`
+ * 4. `<repoRoot>/data` (anchored to module path, never `process.cwd()`)
+ */
 export function resolveDataDir(override?: string | null): string {
-  const raw = override?.trim() || process.env.OPEN_ETSY_STUDIO_DATA_DIR?.trim();
-  return raw ? path.resolve(raw) : path.resolve(process.cwd(), "data");
+  const rawOverride = override?.trim();
+  if (rawOverride) return path.resolve(rawOverride);
+  const envVal = process.env.OPEN_ETSY_STUDIO_DATA_DIR?.trim();
+  if (envVal) return path.resolve(envVal);
+  const cfgVal = readStudioConfig().dataDir?.trim();
+  if (cfgVal) return path.resolve(cfgVal);
+  return path.join(getDefaultRepoRoot(), "data");
 }
 
 /** Normalizes a relative asset key to forward slashes without leading `./` or `/`. */

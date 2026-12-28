@@ -6,7 +6,7 @@ import { startStudioServer } from "./index.js";
 interface CliArgs {
   port: number;
   host: string;
-  dataDir: string;
+  dataDir?: string;
   open: boolean;
   help: boolean;
 }
@@ -30,7 +30,6 @@ function parseArgs(argv: readonly string[]): CliArgs {
   const args: CliArgs = {
     port: 4321,
     host: "127.0.0.1",
-    dataDir: resolveDataDir(),
     open: true,
     help: false,
   };

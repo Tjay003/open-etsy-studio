@@ -7,7 +7,9 @@ import {
   approveDraft,
   assertZeroMetadataAndC2PA,
   buildExportRows,
+  buildFlowAgentBrief,
   buildProductContactSheet,
+  bulkApproveDrafts,
   bulkDeleteForever,
   bulkSetListed,
   bulkSetTrashed,
@@ -25,24 +27,31 @@ import {
   deleteSceneVariant,
   enqueueTasks,
   getActiveShop,
+  getDefaultRepoRoot,
   getOrCreatePairingToken,
   getProductDetail,
   getPromptPack,
   importSceneFromFilePath,
   isAgentConnected,
+  isAppsScriptWebhookUrl,
   isSetupCompleted,
   listProducts,
   listShops,
   listTasks,
   markSetupCompleted,
+  migrateDataDir,
   openStudioDb,
   readServerDiscovery,
+  readStudioConfig,
   removeServerDiscovery,
   reorderScenes,
   resetBuilt,
+  resolveDataDir,
   resolveSafePath,
+  retryTask,
   saveAgentHeartbeat,
   saveDraft,
+  writeStudioConfig,
   savePromptPack,
   updateDraft,
   updateSceneVariant,
@@ -349,5 +358,108 @@ describe("node:sqlite services end-to-end", () => {
     expect(listProducts(db, { shopId: shop2.id, status: "trashed" }).counts.trashed).toBe(1);
     expect(bulkDeleteForever(db, [created.product.id, cloned.product.id], { dataDir: tmpDir })).toBe(2);
     expect(listProducts(db).counts.all).toBe(0);
+  });
+
+  it("supports storage config priority, data migration, new shop fields, bulkApproveDrafts, retryTask, and Flow brief", async () => {
+    const prevCfg = process.env.OPEN_ETSY_STUDIO_CONFIG_PATH;
+    const prevDataEnv = process.env.OPEN_ETSY_STUDIO_DATA_DIR;
+    const cfgPath = path.join(tmpDir, "cfg", "config.json");
+    process.env.OPEN_ETSY_STUDIO_CONFIG_PATH = cfgPath;
+    delete process.env.OPEN_ETSY_STUDIO_DATA_DIR;
+
+    try {
+      expect(getDefaultRepoRoot().length).toBeGreaterThan(0);
+      const customDir = path.join(tmpDir, "custom-studio-data");
+      writeStudioConfig({ dataDir: customDir, exportDir: path.join(tmpDir, "exports") });
+      expect(readStudioConfig().dataDir).toBe(path.resolve(customDir));
+      expect(resolveDataDir()).toBe(path.resolve(customDir));
+      expect(resolveDataDir(path.join(tmpDir, "flag-dir"))).toBe(
+        path.resolve(path.join(tmpDir, "flag-dir"))
+      );
+
+      // Migrate copy test
+      const srcDir = path.join(tmpDir, "mig-src");
+      const dstDir = path.join(tmpDir, "mig-dst");
+      fs.mkdirSync(path.join(srcDir, "assets"), { recursive: true });
+      fs.writeFileSync(path.join(srcDir, "studio.db"), "db-bytes");
+      fs.writeFileSync(path.join(srcDir, "assets", "sample.txt"), "asset");
+      const mig = migrateDataDir(srcDir, dstDir, "copy");
+      expect(mig.copiedDb).toBe(true);
+      expect(mig.copiedAssets).toBe(true);
+      expect(fs.existsSync(path.join(dstDir, "studio.db"))).toBe(true);
+      expect(fs.existsSync(path.join(dstDir, "assets", "sample.txt"))).toBe(true);
+
+      // Shop rules parity fields & webhook validation
+      expect(isAppsScriptWebhookUrl("https://script.google.com/macros/s/abc123/exec")).toBe(true);
+      expect(isAppsScriptWebhookUrl("https://evil.example.com/macros/s/abc123/exec")).toBe(false);
+      expect(() =>
+        createShop(db, {
+          shop_name: "Bad Hook",
+          google_sheets_webhook_url: "https://example.com/hook",
+        })
+      ).toThrow();
+
+      const shop = createShop(db, {
+        shop_name: "Parity Shop",
+        tagline: "Warm home accents",
+        require_policy_footer: true,
+        policy_footer: "Ships in 2 days.",
+        next_item_number: 42,
+        google_sheets_webhook_url: "https://script.google.com/macros/s/test123/exec",
+      });
+      expect(shop.tagline).toBe("Warm home accents");
+      expect(shop.require_policy_footer).toBe(true);
+      expect(shop.next_item_number).toBe(42);
+
+      const prod = await createProduct(db, {
+        shopId: shop.id,
+        title: "Brass Candle Holder",
+        dataDir: tmpDir,
+      });
+      expect(prod.product.item_number).toBe(42);
+
+      const draftRes = saveDraft(db, {
+        productId: prod.product.id,
+        title: "Minimalist Brass Candle Holder",
+        description: "Solid brass taper candle holder.\n\nShips in 2 days.",
+        tags: ["brass candle holder", "minimalist decor"],
+        category: "Home & Living > Candles",
+        evidence: [
+          {
+            id: "ev-1",
+            field: "material",
+            value: "brass",
+            kind: "supplier_fact",
+            source_path: null,
+            excerpt: "Solid brass",
+          },
+        ],
+      });
+      expect(draftRes.draft.evidence).toHaveLength(1);
+
+      const approved = bulkApproveDrafts(db, [prod.product.id, "missing-id"]);
+      expect(approved.approvedIds).toEqual([prod.product.id]);
+      expect(approved.skippedIds).toEqual(["missing-id"]);
+
+      const [t] = enqueueTasks(db, [
+        { shopId: shop.id, productId: prod.product.id, kind: "copywriting.tweak" },
+      ]);
+      updateTask(db, t!.id, { status: "failed", errorMessage: "boom" });
+      const retried = retryTask(db, t!.id);
+      expect(retried.id).not.toBe(t!.id);
+      expect(retried.status).toBe("queued");
+
+      const brief = buildFlowAgentBrief({
+        productTitle: "Brass Candle Holder",
+        prompts: [{ id: "scene-1", label: "Hero", prompt: "Warm oak tabletop" }],
+      });
+      expect(brief.allInOnePrompt).toContain("Strict Product Lock");
+      expect(brief.videoPrompt).toContain("Brass Candle Holder");
+    } finally {
+      if (prevCfg === undefined) delete process.env.OPEN_ETSY_STUDIO_CONFIG_PATH;
+      else process.env.OPEN_ETSY_STUDIO_CONFIG_PATH = prevCfg;
+      if (prevDataEnv === undefined) delete process.env.OPEN_ETSY_STUDIO_DATA_DIR;
+      else process.env.OPEN_ETSY_STUDIO_DATA_DIR = prevDataEnv;
+    }
   });
 });

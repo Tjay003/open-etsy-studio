@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +11,10 @@ import { z, ZodError } from "zod";
 import {
   approveDraft,
   buildExportRows,
+  buildFlowAgentBrief,
+  buildListingExportZip,
   buildProductContactSheet,
+  bulkApproveDrafts,
   bulkDeleteForever,
   bulkSetListed,
   bulkSetTrashed,
@@ -35,12 +39,16 @@ import {
   getActiveShop,
   getActiveShopId,
   getAgentHeartbeat,
+  getDataDirSource,
+  getDefaultRepoRoot,
   getDraft,
   getOrCreatePairingToken,
   getProductDetail,
   getSceneVariant,
   getShop,
+  getStudioConfigPath,
   HEIC_UPLOAD_MESSAGE,
+  inspectStorageFolder,
   isAgentConnected,
   isSetupCompleted,
   listProducts,
@@ -48,6 +56,7 @@ import {
   listTasks,
   markSetupCompleted,
   MAX_UPLOAD_BYTES,
+  migrateDataDir,
   mimeTypeForFormat,
   normalizeImageUrl,
   NotFoundError,
@@ -55,18 +64,26 @@ import {
   openStudioDb,
   orderGalleryPhotos,
   OVERSIZE_UPLOAD_MESSAGE,
+  removeServerDiscovery,
   reorderScenes,
   requireShop,
   resetBuilt,
   resolveDataDir,
+  resolveEffectiveSceneSlots,
+  resolveExportDir,
+  retryTask,
   safeJsonParse,
   sanitizeImageBuffer,
   saveDraft,
   saveAgentHeartbeat,
   savePromptPack,
   saveSceneVariant,
+  saveShopInspoImages,
+  saveShopSlotTemplate,
   setActiveShopId,
   sniffImageType,
+  syncShopToGoogleSheets,
+  testSheetsWebhook,
   UnauthorizedError,
   UnsupportedImageSourceError,
   updateDraft,
@@ -74,10 +91,14 @@ import {
   updateSceneVariant,
   updateShop,
   ValidationError,
+  writeListingXlsx,
+  writeServerDiscovery,
+  writeStudioConfig,
   type AgentTask,
   type AssetStore,
   type CreateProductImageInput,
   type ImageRole,
+  type ListingEvidenceV1,
   type ProductSourceKind,
   type ProductStatus,
   type SceneSlotConfig,
@@ -368,6 +389,7 @@ const agentWaitSchema = z.object({
 });
 
 const shopBaseSchema = {
+  tagline: z.string().optional(),
   niche: z.string().optional(),
   voice: z.string().optional(),
   brand_profile: z.string().optional(),
@@ -376,11 +398,14 @@ const shopBaseSchema = {
   description_structure: z.string().optional(),
   banned_language: z.string().optional(),
   policy_footer: z.string().optional(),
+  require_policy_footer: z.boolean().optional(),
+  google_sheets_webhook_url: z.string().optional(),
   scene_design_theme: z.string().optional(),
   scene_slots: z.array(z.record(z.unknown())).optional(),
   scene_slots_json: z.string().optional(),
   pricing_markup_multiplier: z.union([z.number(), z.string(), z.null()]).optional(),
   pricing_rounding: z.string().optional().nullable(),
+  next_item_number: z.union([z.number(), z.string()]).optional(),
 };
 
 const createShopSchema = z.object({
@@ -476,11 +501,192 @@ const exportListingDataSchema = z.object({
   productIds: z.array(z.string()),
 });
 
+const bulkApproveSchema = z.object({
+  productIds: z.array(z.string()),
+});
+
+const storageInspectSchema = z.object({
+  path: z.string().min(1),
+});
+
+const storageConfigUpdateSchema = z.object({
+  dataDir: z.string().nullable().optional(),
+  exportDir: z.string().nullable().optional(),
+  mode: z.enum(["copy", "move", "switch"]).optional().default("copy"),
+});
+
+const pickFolderSchema = z.object({
+  initialPath: z.string().optional(),
+});
+
+const saveExportToDiskSchema = z.object({
+  productIds: z.array(z.string()).min(1),
+  exportDir: z.string().optional(),
+  format: z.enum(["folder", "zip", "both"]).optional().default("both"),
+});
+
+const sheetsTestSchema = z.object({
+  webhookUrl: z.string().optional(),
+});
+
+const sheetsSyncSchema = z.object({
+  productIds: z.array(z.string()).optional(),
+});
+
+function parseOptionalNextItemNumber(
+  raw: number | string | undefined
+): number | undefined {
+  if (raw === undefined) return undefined;
+  const num = typeof raw === "number" ? raw : Number(raw.trim());
+  if (!Number.isInteger(num) || num < 1) {
+    throw new ValidationError("Next item number must be an integer >= 1");
+  }
+  return num;
+}
+
+let activePickerChild: ChildProcess | null = null;
+
+function pickNativeFolder(
+  initialPath?: string,
+  signal?: AbortSignal
+): Promise<{
+  supported: boolean;
+  cancelled: boolean;
+  path: string | null;
+  reason?: string;
+}> {
+  if (activePickerChild && !activePickerChild.killed) {
+    try {
+      activePickerChild.kill();
+    } catch {
+      // Ignore kill error on previous picker.
+    }
+    activePickerChild = null;
+  }
+
+  return new Promise((resolve) => {
+    const platform = process.platform;
+    let cmd: string;
+    let args: string[];
+
+    if (platform === "win32") {
+      const safeInit = (initialPath ?? "").replace(/'/g, "''");
+      const psScript = [
+        "Add-Type -AssemblyName System.Windows.Forms",
+        "[System.Windows.Forms.Application]::EnableVisualStyles()",
+        "$owner = New-Object System.Windows.Forms.Form",
+        "$owner.TopMost = $true",
+        "$owner.Opacity = 0",
+        "$owner.StartPosition = 'CenterScreen'",
+        "$owner.ShowInTaskbar = $true",
+        "$owner.Show()",
+        "$owner.Activate()",
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog",
+        "$d.Description = 'Select Open Etsy Studio folder'",
+        "$d.ShowNewFolderButton = $true",
+        safeInit ? `if (Test-Path -LiteralPath '${safeInit}') { $d.SelectedPath = '${safeInit}' }` : "",
+        "$result = $d.ShowDialog($owner)",
+        "$owner.Close()",
+        "$owner.Dispose()",
+        "if ($result -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }",
+      ]
+        .filter(Boolean)
+        .join("; ");
+      cmd = "powershell.exe";
+      args = ["-NoProfile", "-STA", "-Command", psScript];
+    } else if (platform === "darwin") {
+      cmd = "osascript";
+      args = ["-e", 'POSIX path of (choose folder with prompt "Select Open Etsy Studio folder")'];
+    } else {
+      cmd = "zenity";
+      args = ["--file-selection", "--directory", "--title=Select Open Etsy Studio folder"];
+    }
+
+    let stdout = "";
+    let settled = false;
+    let child: ChildProcess | null = null;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+      if (activePickerChild === child) activePickerChild = null;
+    };
+
+    const finish = (res: { supported: boolean; cancelled: boolean; path: string | null; reason?: string }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+
+    const killChild = () => {
+      if (child && !child.killed) {
+        try {
+          child.kill();
+        } catch {
+          // Ignore kill error.
+        }
+      }
+    };
+
+    const onAbort = () => {
+      killChild();
+      finish({ supported: true, cancelled: true, path: null });
+    };
+
+    const timer = setTimeout(() => {
+      killChild();
+      finish({ supported: true, cancelled: true, path: null, reason: "Folder picker timed out" });
+    }, 120_000);
+    timer.unref?.();
+
+    if (signal) {
+      if (signal.aborted) {
+        finish({ supported: true, cancelled: true, path: null });
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    try {
+      child = spawn(cmd, args, { windowsHide: true });
+      activePickerChild = child;
+      child.stdout?.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.once("error", (err) => {
+        finish({
+          supported: false,
+          cancelled: true,
+          path: null,
+          reason: err.message,
+        });
+      });
+      child.once("close", (code) => {
+        const picked = stdout.trim();
+        if (code === 0 && picked) {
+          finish({ supported: true, cancelled: false, path: path.resolve(picked) });
+        } else {
+          finish({ supported: true, cancelled: true, path: null });
+        }
+      });
+    } catch (err) {
+      finish({
+        supported: false,
+        cancelled: true,
+        path: null,
+        reason: err instanceof Error ? err.message : "Folder picker unavailable",
+      });
+    }
+  });
+}
+
 const createDraftSchema = z.object({
   title: z.string().min(1),
   description: z.string().min(1),
   tags: z.array(z.string()).default([]),
   category: z.string().default(""),
+  evidence: z.array(z.record(z.unknown())).optional(),
   evidenceCount: z.number().int().min(0).optional(),
   created_by: z.string().optional(),
   createdBy: z.string().optional(),
@@ -492,6 +698,7 @@ const updateDraftSchema = z.object({
   description: z.string().optional(),
   tags: z.array(z.string()).optional(),
   category: z.string().optional(),
+  evidence: z.array(z.record(z.unknown())).optional(),
   evidenceCount: z.number().int().min(0).optional(),
   reviewStatus: z.enum(["needs_review", "approved", "rejected"]).optional(),
 });
@@ -562,10 +769,20 @@ const extensionIngestSchema = z.object({
 });
 
 export function createStudioApp(options: CreateStudioAppOptions): StudioAppContext {
-  const dataDir = resolveDataDir(options.dataDir);
+  const initialDataDir = resolveDataDir(options.dataDir);
   const ownsDb = !options.db;
-  const db = options.db ?? openStudioDb({ dataDir });
-  const assetStore = options.assetStore ?? createAssetStore(dataDir);
+  const runtime = {
+    dataDir: initialDataDir,
+    exportDir: resolveExportDir(),
+    db: options.db ?? openStudioDb({ dataDir: initialDataDir }),
+    assetStore: options.assetStore ?? createAssetStore(initialDataDir),
+    ownsDb,
+  };
+  let db = runtime.db;
+  let assetStore = runtime.assetStore;
+  let dataDir = runtime.dataDir;
+  const repoRoot = getDefaultRepoRoot();
+  const configPath = getStudioConfigPath();
   const ownsSseBus = !options.sseBus;
   const sseBus = options.sseBus ?? new StudioSseBus();
   const ownsLiveBridge = !options.liveBridge;
@@ -715,6 +932,10 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       agentHeartbeat: heartbeat,
       localToken: getOrCreatePairingToken(db),
       dataDir,
+      exportDir: runtime.exportDir,
+      repoRoot,
+      configPath,
+      dataDirSource: getDataDirSource(options.dataDir),
       serverUrl: runtimeServerUrl,
       stats: {
         products: productsCount,
@@ -915,6 +1136,156 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
   });
 
   // ------------------------------------------------------------------
+  // Storage & Folder Configuration
+  // ------------------------------------------------------------------
+
+  app.get("/api/storage/config", (c) => {
+    return c.json({
+      dataDir: runtime.dataDir,
+      exportDir: runtime.exportDir,
+      repoRoot,
+      configPath,
+      dataDirSource: getDataDirSource(options.dataDir),
+      inspection: inspectStorageFolder(runtime.dataDir),
+    });
+  });
+
+  app.post("/api/storage/inspect", async (c) => {
+    const body = storageInspectSchema.parse(await c.req.json());
+    return c.json({ inspection: inspectStorageFolder(body.path) });
+  });
+
+  app.post("/api/storage/pick-folder", async (c) => {
+    const raw = await c.req.text();
+    const body = raw.trim() ? pickFolderSchema.parse(JSON.parse(raw)) : {};
+    const picked = await pickNativeFolder(body.initialPath, c.req.raw.signal);
+    return c.json(picked);
+  });
+
+  app.post("/api/storage/config", async (c) => {
+    const body = storageConfigUpdateSchema.parse(await c.req.json());
+    const patch: { dataDir?: string | null; exportDir?: string | null } = {};
+    let nextDataDir = runtime.dataDir;
+
+    if (body.exportDir !== undefined) {
+      const trimmedExport = body.exportDir?.trim() || "";
+      if (trimmedExport) {
+        const info = inspectStorageFolder(trimmedExport);
+        if (!info.writable) {
+          throw new ValidationError(
+            info.error || `Export folder is not writable: ${info.path}`
+          );
+        }
+        patch.exportDir = info.path;
+      } else {
+        patch.exportDir = null;
+      }
+    }
+
+    if (body.dataDir !== undefined) {
+      const trimmedData = body.dataDir?.trim() || "";
+      if (!trimmedData) {
+        nextDataDir = path.join(repoRoot, "data");
+        patch.dataDir = null;
+      } else {
+        const info = inspectStorageFolder(trimmedData);
+        if (!info.writable) {
+          throw new ValidationError(
+            info.error || `Data folder is not writable: ${info.path}`
+          );
+        }
+        nextDataDir = info.path;
+        patch.dataDir = info.path;
+      }
+    }
+
+    const savedConfig = writeStudioConfig(patch);
+    if (body.exportDir !== undefined) {
+      runtime.exportDir = savedConfig.exportDir ?? null;
+    }
+
+    let migrationResult: {
+      copiedDb: boolean;
+      copiedAssets: boolean;
+      removedSource: boolean;
+    } | null = null;
+    let swapped = false;
+
+    if (
+      body.dataDir !== undefined &&
+      path.resolve(nextDataDir).toLowerCase() !== path.resolve(runtime.dataDir).toLowerCase()
+    ) {
+      if (!runtime.ownsDb) {
+        throw new ValidationError("Cannot hot-swap an externally injected database handle");
+      }
+      const prevDir = runtime.dataDir;
+      closeStudioDb(runtime.db);
+      try {
+        if (body.mode === "copy" || body.mode === "move") {
+          migrationResult = migrateDataDir(prevDir, nextDataDir, body.mode);
+        } else {
+          fs.mkdirSync(nextDataDir, { recursive: true });
+        }
+        const newDb = openStudioDb({ dataDir: nextDataDir });
+        const newStore = createAssetStore(nextDataDir);
+        runtime.dataDir = nextDataDir;
+        runtime.db = newDb;
+        runtime.assetStore = newStore;
+        db = newDb;
+        assetStore = newStore;
+        dataDir = nextDataDir;
+        swapped = true;
+
+        try {
+          removeServerDiscovery(prevDir);
+        } catch {
+          // Best-effort cleanup.
+        }
+        writeServerDiscovery(
+          {
+            url: runtimeServerUrl,
+            port: runtimePort,
+            pid: process.pid,
+            token: internalToken,
+            startedAt: new Date().toISOString(),
+          },
+          nextDataDir
+        );
+      } catch (err) {
+        // Re-open the previous DB so the server stays usable if migration fails.
+        const fallbackDb = openStudioDb({ dataDir: prevDir });
+        const fallbackStore = createAssetStore(prevDir);
+        runtime.db = fallbackDb;
+        runtime.assetStore = fallbackStore;
+        db = fallbackDb;
+        assetStore = fallbackStore;
+        throw err;
+      }
+    }
+
+    sseBus.broadcast({
+      type: "storage.updated",
+      payload: {
+        dataDir: runtime.dataDir,
+        exportDir: runtime.exportDir,
+        swapped,
+      },
+    });
+
+    return c.json({
+      ok: true,
+      swapped,
+      migration: migrationResult,
+      dataDir: runtime.dataDir,
+      exportDir: runtime.exportDir,
+      repoRoot,
+      configPath,
+      dataDirSource: getDataDirSource(options.dataDir),
+      inspection: inspectStorageFolder(runtime.dataDir),
+    });
+  });
+
+  // ------------------------------------------------------------------
   // Shops
   // ------------------------------------------------------------------
 
@@ -926,6 +1297,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     const body = createShopSchema.parse(await c.req.json());
     const shop = createShop(db, {
       shop_name: body.shop_name,
+      tagline: body.tagline,
       niche: body.niche,
       voice: body.voice,
       brand_profile: body.brand_profile,
@@ -934,10 +1306,13 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       description_structure: body.description_structure,
       banned_language: body.banned_language,
       policy_footer: body.policy_footer,
+      require_policy_footer: body.require_policy_footer,
+      google_sheets_webhook_url: body.google_sheets_webhook_url,
       scene_design_theme: body.scene_design_theme,
       scene_slots: parseOptionalSceneSlots(body.scene_slots, body.scene_slots_json),
       pricing_markup_multiplier: parseOptionalMarkup(body.pricing_markup_multiplier),
       pricing_rounding: body.pricing_rounding,
+      next_item_number: parseOptionalNextItemNumber(body.next_item_number),
       setActive: body.setActive,
     });
     sseBus.broadcast({ type: "shop.updated", shopId: shop.id });
@@ -949,6 +1324,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     const body = updateShopSchema.parse(await c.req.json());
     const shop = updateShop(db, shopId, {
       shop_name: body.shop_name,
+      tagline: body.tagline,
       niche: body.niche,
       voice: body.voice,
       brand_profile: body.brand_profile,
@@ -957,10 +1333,13 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       description_structure: body.description_structure,
       banned_language: body.banned_language,
       policy_footer: body.policy_footer,
+      require_policy_footer: body.require_policy_footer,
+      google_sheets_webhook_url: body.google_sheets_webhook_url,
       scene_design_theme: body.scene_design_theme,
       scene_slots: parseOptionalSceneSlots(body.scene_slots, body.scene_slots_json),
       pricing_markup_multiplier: parseOptionalMarkup(body.pricing_markup_multiplier),
       pricing_rounding: body.pricing_rounding,
+      next_item_number: parseOptionalNextItemNumber(body.next_item_number),
     });
     sseBus.broadcast({ type: "shop.updated", shopId: shop.id });
     return c.json({ shop });
@@ -988,6 +1367,107 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     const shop = copyShopSceneSlots(db, body.sourceShopId, targetShopId);
     sseBus.broadcast({ type: "shop.updated", shopId: shop.id });
     return c.json({ shop });
+  });
+
+  app.post("/api/shops/:shopId/slot-template", async (c) => {
+    const shopId = c.req.param("shopId");
+    requireShop(db, shopId);
+    const formData = await c.req.formData();
+    const files = await readMultipartFiles(formData);
+    const file = files[0];
+    if (!file) {
+      throw new ValidationError("A template image file is required");
+    }
+    const slotId = getFormString(formData, "slotId")?.trim() || "slot";
+    const buffer = Buffer.from(await file.arrayBuffer());
+    const saved = await saveShopSlotTemplate(
+      db,
+      shopId,
+      slotId,
+      buffer,
+      file.name || `${slotId}.jpg`,
+      { assetStore }
+    );
+    return c.json(saved, 201);
+  });
+
+  app.post("/api/shops/:shopId/analyze-theme", async (c) => {
+    const shopId = c.req.param("shopId");
+    const shop = requireShop(db, shopId);
+    const formData = await c.req.formData();
+    const files = await readMultipartFiles(formData);
+    if (files.length === 0) {
+      throw new ValidationError("Upload 1 to 4 inspiration images");
+    }
+    if (files.length > 4) {
+      throw new ValidationError("Please upload at most 4 inspiration images");
+    }
+    const slotId = getFormString(formData, "slotId")?.trim() || null;
+    const prepared = [];
+    for (const file of files) {
+      prepared.push({
+        buffer: Buffer.from(await file.arrayBuffer()),
+        name: file.name,
+      });
+    }
+    const saved = await saveShopInspoImages(shopId, prepared, { assetStore });
+    const kind: TaskKind = slotId ? "shop.analyze_slot_theme" : "shop.analyze_theme";
+    const [task] = enqueueTasks(db, [
+      {
+        shopId,
+        productId: null,
+        kind,
+        payload: {
+          slotId,
+          shopName: shop.shop_name,
+          imagePaths: saved.absolutePaths,
+          localPaths: saved.localPaths,
+          publicUrls: saved.publicUrls,
+        },
+        progressMessage: slotId
+          ? `Analyze ${saved.absolutePaths.length} inspo photo(s) for slot ${slotId}.`
+          : `Analyze ${saved.absolutePaths.length} inspo photo(s) for shop theme.`,
+      },
+    ]);
+    sseBus.broadcast({
+      type: "task.queued",
+      shopId,
+      taskId: task?.id ?? null,
+      payload: { kind },
+    });
+    liveBridge.notifyTaskQueued({ shopId, kind });
+    return c.json(
+      {
+        ok: true,
+        task,
+        imagePaths: saved.absolutePaths,
+        publicUrls: saved.publicUrls,
+      },
+      201
+    );
+  });
+
+  app.post("/api/shops/:shopId/sheets/test", async (c) => {
+    const shopId = c.req.param("shopId");
+    const shop = requireShop(db, shopId);
+    const raw = await c.req.text();
+    const body = raw.trim() ? sheetsTestSchema.parse(JSON.parse(raw)) : {};
+    const url = body.webhookUrl?.trim() || shop.google_sheets_webhook_url;
+    if (!url) {
+      throw new ValidationError("No Google Sheets webhook URL configured.");
+    }
+    const result = await testSheetsWebhook(url);
+    return c.json(result);
+  });
+
+  app.post("/api/shops/:shopId/sheets/sync", async (c) => {
+    const shopId = c.req.param("shopId");
+    requireShop(db, shopId);
+    const raw = await c.req.text();
+    const body = raw.trim() ? sheetsSyncSchema.parse(JSON.parse(raw)) : {};
+    const result = await syncShopToGoogleSheets(db, shopId, body.productIds);
+    sseBus.broadcast({ type: "product.updated", shopId });
+    return c.json(result);
   });
 
   // ------------------------------------------------------------------
@@ -1046,6 +1526,11 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       const sizingIndexes = parseSizingIndexes(
         getFormString(formData, "sizingIndexes")
       );
+      const rawRefIndex = getFormString(formData, "referenceIndex")?.trim();
+      const referenceIndex =
+        rawRefIndex !== undefined && rawRefIndex !== ""
+          ? Number(rawRefIndex)
+          : null;
       const rawSourceKind = getFormString(formData, "sourceKind")?.trim();
       const sourceKind = (
         ["aliexpress", "universal", "manual", "clone"].includes(
@@ -1078,15 +1563,21 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
         assetStore,
       });
 
-      if (sizingIndexes.length > 0) {
-        const sizingSet = new Set(sizingIndexes);
-        const sizingImageIds = detail.images
-          .filter((img) => sizingSet.has(img.sort_index))
-          .map((img) => img.id);
-        if (sizingImageIds.length > 0) {
-          updateProduct(db, detail.product.id, {
-            sizing_image_ids: sizingImageIds,
-          });
+      if (sizingIndexes.length > 0 || (referenceIndex !== null && Number.isInteger(referenceIndex))) {
+        const patch: { sizing_image_ids?: string[]; reference_image_id?: string } = {};
+        if (sizingIndexes.length > 0) {
+          const sizingSet = new Set(sizingIndexes);
+          const sizingImageIds = detail.images
+            .filter((img) => sizingSet.has(img.sort_index))
+            .map((img) => img.id);
+          if (sizingImageIds.length > 0) patch.sizing_image_ids = sizingImageIds;
+        }
+        if (referenceIndex !== null && Number.isInteger(referenceIndex) && referenceIndex >= 0) {
+          const refImg = detail.images.find((img) => img.sort_index === referenceIndex);
+          if (refImg) patch.reference_image_id = refImg.id;
+        }
+        if (Object.keys(patch).length > 0) {
+          updateProduct(db, detail.product.id, patch);
           detail = getProductDetail(db, detail.product.id, { assetStore })!;
         }
       }
@@ -1210,6 +1701,13 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     const deleted = bulkDeleteForever(db, body.productIds, { assetStore });
     sseBus.broadcast({ type: "product.deleted" });
     return c.json({ ok: true, deleted });
+  });
+
+  app.post("/api/products/bulk-approve", async (c) => {
+    const body = bulkApproveSchema.parse(await c.req.json());
+    const result = bulkApproveDrafts(db, body.productIds);
+    sseBus.broadcast({ type: "draft.approved", payload: result });
+    return c.json({ ok: true, ...result });
   });
 
   app.post("/api/products/reset-built", async (c) => {
@@ -1342,6 +1840,89 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     return c.json({ rows });
   });
 
+  app.post("/api/export/save-to-disk", async (c) => {
+    const body = saveExportToDiskSchema.parse(await c.req.json());
+    const targetDir = body.exportDir?.trim()
+      ? path.resolve(body.exportDir.trim())
+      : runtime.exportDir;
+    if (!targetDir) {
+      throw new ValidationError(
+        "No Direct Export Folder configured. Set one in Agent & Storage first."
+      );
+    }
+    const info = inspectStorageFolder(targetDir);
+    if (!info.writable) {
+      throw new ValidationError(
+        info.error || `Export folder is not writable: ${info.path}`
+      );
+    }
+    const rows = buildExportRows(db, body.productIds);
+    if (rows.length === 0) {
+      throw new ValidationError("No matching products to export.");
+    }
+
+    const mode = rows.length === 1 ? "single" : "batch";
+    const shopSlug = safeFileSlug(rows[0]?.shopName || "etsy-shop");
+    const result = await buildListingExportZip(rows, {
+      mode,
+      shopName: rows[0]?.shopName,
+      fetchBytes: async (storagePath: string) => {
+        const prefix = "/api/assets/";
+        const idx = storagePath.indexOf(prefix);
+        if (idx === 0) {
+          const rel = decodeURIComponent(storagePath.slice(prefix.length));
+          return assetStore.readAsset(rel);
+        }
+        throw new ValidationError(`Unsupported asset path: ${storagePath}`);
+      },
+      writeXlsx: writeListingXlsx,
+    });
+
+    const shopFolder = path.join(targetDir, shopSlug);
+    fs.mkdirSync(shopFolder, { recursive: true });
+    let savedPath = shopFolder;
+    let fileCount = 0;
+
+    if (body.format === "zip" || body.format === "both") {
+      const zipPath = path.join(shopFolder, result.fileName);
+      fs.writeFileSync(zipPath, result.bytes);
+      savedPath = zipPath;
+      fileCount += 1;
+    }
+
+    if (body.format === "folder" || body.format === "both") {
+      const folderName =
+        mode === "single"
+          ? rows[0]!.folderName
+          : `${shopSlug}-batch-${new Date().toISOString().slice(0, 10)}`;
+      const extractRoot = path.join(shopFolder, folderName);
+      fs.mkdirSync(extractRoot, { recursive: true });
+      const zip = await JSZip.loadAsync(result.bytes);
+      for (const [entryName, entry] of Object.entries(zip.files)) {
+        if (entry.dir) continue;
+        const safeRel = entryName.replace(/\\/g, "/");
+        if (safeRel.includes("..") || safeRel.startsWith("/")) continue;
+        const dest = path.resolve(extractRoot, safeRel);
+        if (!isInsideDir(extractRoot, dest)) continue;
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const content = await entry.async("nodebuffer");
+        fs.writeFileSync(dest, content);
+        fileCount += 1;
+      }
+      if (body.format === "folder") savedPath = extractRoot;
+    }
+
+    return c.json({
+      ok: true,
+      savedPath,
+      fileName: result.fileName,
+      fileCount,
+      productCount: result.productCount,
+      photoCount: result.photoCount,
+      notes: result.notes,
+    });
+  });
+
   // ------------------------------------------------------------------
   // Drafts
   // ------------------------------------------------------------------
@@ -1355,6 +1936,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       description: body.description,
       tags: body.tags,
       category: body.category,
+      evidence: body.evidence as ListingEvidenceV1[] | undefined,
       evidenceCount: body.evidenceCount,
       createdBy: body.createdBy ?? body.created_by,
       reviewStatus: body.reviewStatus,
@@ -1380,6 +1962,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       description: body.description,
       tags: body.tags,
       category: body.category,
+      evidence: body.evidence as ListingEvidenceV1[] | undefined,
       evidenceCount: body.evidenceCount,
       reviewStatus: body.reviewStatus,
     });
@@ -1542,6 +2125,139 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     return c.json({ promptPack });
   });
 
+  app.get("/api/products/:productId/flow-bundle", async (c) => {
+    const productId = c.req.param("productId");
+    const detail = getProductDetail(db, productId, { assetStore });
+    if (!detail) throw new NotFoundError("Product");
+
+    const zip = new JSZip();
+    const refImage =
+      detail.images.find((i) => i.id === detail.product.reference_image_id) ??
+      detail.images[0] ??
+      null;
+
+    if (refImage?.local_path && assetStore.assetExists(refImage.local_path)) {
+      const ext = extFromAssetPath(refImage.local_path);
+      zip.file(`00-reference-main.${ext}`, assetStore.readAsset(refImage.local_path));
+    }
+
+    const extraRefs = detail.images
+      .filter((i) => i.id !== refImage?.id && i.local_path && assetStore.assetExists(i.local_path))
+      .slice(0, 3);
+    extraRefs.forEach((img, idx) => {
+      if (!img.local_path) return;
+      const ext = extFromAssetPath(img.local_path);
+      zip.file(`0${idx + 1}-reference-extra.${ext}`, assetStore.readAsset(img.local_path));
+    });
+
+    const shopSlots = resolveEffectiveSceneSlots(detail.shop.scene_slots);
+    const slotTemplates: Array<{ slotLabel: string; filename: string }> = [];
+    for (const slot of shopSlots) {
+      if (slot.templateImageKey && assetStore.assetExists(slot.templateImageKey)) {
+        const ext = extFromAssetPath(slot.templateImageKey);
+        const safeBase = safeFileSlug(slot.templateImageName || slot.id);
+        const filename = `templates/${slot.id}-${safeBase}.${ext}`;
+        zip.file(filename, assetStore.readAsset(slot.templateImageKey));
+        slotTemplates.push({ slotLabel: slot.label, filename });
+      }
+    }
+
+    const rawPrompts = detail.promptPack?.prompts;
+    const promptList: Array<{ id: string; label: string; prompt: string }> = [];
+    if (Array.isArray(rawPrompts)) {
+      rawPrompts.forEach((entry, idx) => {
+        const obj = (entry ?? {}) as Record<string, unknown>;
+        promptList.push({
+          id: typeof obj.slotId === "string" ? obj.slotId : `slot-${idx + 1}`,
+          label: typeof obj.label === "string" ? obj.label : `Scene ${idx + 1}`,
+          prompt: typeof obj.prompt === "string" ? obj.prompt : JSON.stringify(obj),
+        });
+      });
+    } else if (rawPrompts && typeof rawPrompts === "object") {
+      const rec = rawPrompts as Record<string, unknown>;
+      const arr = Array.isArray(rec.prompts)
+        ? rec.prompts
+        : Array.isArray(rec.scenes)
+          ? rec.scenes
+          : Array.isArray(rec.slots)
+            ? rec.slots
+            : null;
+      if (arr) {
+        arr.forEach((entry, idx) => {
+          const obj = (entry ?? {}) as Record<string, unknown>;
+          promptList.push({
+            id: typeof obj.slotId === "string" ? obj.slotId : typeof obj.id === "string" ? obj.id : `slot-${idx + 1}`,
+            label: typeof obj.label === "string" ? obj.label : `Scene ${idx + 1}`,
+            prompt: typeof obj.prompt === "string" ? obj.prompt : JSON.stringify(obj),
+          });
+        });
+      }
+    }
+
+    if (promptList.length === 0) {
+      for (const slot of shopSlots) {
+        promptList.push({
+          id: slot.id,
+          label: slot.label,
+          prompt:
+            slot.prompt.trim() ||
+            detail.shop.scene_design_theme.trim() ||
+            `Clean editorial Etsy listing photo: ${slot.label}.`,
+        });
+      }
+    }
+
+    const brief = buildFlowAgentBrief({
+      productTitle: detail.latestDraft?.title || detail.product.title,
+      prompts: promptList,
+      slotTemplates,
+    });
+
+    const textSections = [
+      brief.allInOnePrompt,
+      "",
+      "--- SEPARATE SLOT PROMPTS ---",
+      ...promptList.map((p, i) => `\n[${i + 1}] ${p.label}\n${p.prompt}`),
+      "",
+      "--- OPTIONAL VIDEO PROMPT ---",
+      brief.videoPrompt,
+      "",
+    ].join("\n");
+
+    zip.file("PROMPT-PACK.txt", textSections);
+    zip.file(
+      "prompt-pack.json",
+      JSON.stringify(
+        {
+          productId: detail.product.id,
+          itemNumber: detail.product.item_number,
+          title: detail.latestDraft?.title || detail.product.title,
+          brief,
+          prompts: promptList,
+          slotTemplates,
+        },
+        null,
+        2
+      )
+    );
+
+    const zipBuffer = await zip.generateAsync({
+      type: "nodebuffer",
+      compression: "DEFLATE",
+    });
+    const slug = safeFileSlug(detail.latestDraft?.title || detail.product.title);
+    const filename = `${String(detail.product.item_number).padStart(3, "0")}-${slug}-flow-bundle.zip`;
+
+    return new Response(new Uint8Array(zipBuffer), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Cache-Control": "no-store",
+      },
+    });
+  });
+
   // ------------------------------------------------------------------
   // Agent Task Queue
   // ------------------------------------------------------------------
@@ -1615,6 +2331,20 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     return c.json({ ok: true, deleted });
   });
 
+  app.post("/api/tasks/:taskId/retry", (c) => {
+    const taskId = c.req.param("taskId");
+    const task = retryTask(db, taskId);
+    sseBus.broadcast({
+      type: "task.queued",
+      shopId: task.shop_id,
+      productId: task.product_id,
+      taskId: task.id,
+      payload: { kind: task.kind, retriedFrom: taskId },
+    });
+    liveBridge.notifyTaskQueued({ shopId: task.shop_id, kind: task.kind });
+    return c.json({ task }, 201);
+  });
+
   // ------------------------------------------------------------------
   // Standalone Metadata Scrubber
   // ------------------------------------------------------------------
@@ -1625,6 +2355,18 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     if (files.length === 0) {
       throw new ValidationError("At least one image file is required");
     }
+
+    const rawFormat = (getFormString(formData, "output_format") ?? "keep")
+      .trim()
+      .toLowerCase();
+    const outputFormat: "keep" | "jpeg" | "png" | "webp" =
+      rawFormat === "jpeg" || rawFormat === "jpg"
+        ? "jpeg"
+        : rawFormat === "png"
+          ? "png"
+          : rawFormat === "webp"
+            ? "webp"
+            : "keep";
 
     const results = [];
     for (const file of files) {
@@ -1640,7 +2382,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       }
 
       const { sanitized_buffer, audit } = await sanitizeImageBuffer(rawBuffer, {
-        format: "keep",
+        format: outputFormat,
       });
       const removedCount = audit.markers.filter((m) => m.status !== "none").length;
       const originalName = file.name || "image.jpg";
@@ -1975,17 +2717,23 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
   const close = () => {
     if (ownsLiveBridge) liveBridge.close();
     if (ownsSseBus) sseBus.close();
-    if (ownsDb) closeStudioDb(db);
+    if (runtime.ownsDb) closeStudioDb(runtime.db);
   };
 
   return {
     app,
-    db,
-    assetStore,
+    get db() {
+      return runtime.db;
+    },
+    get assetStore() {
+      return runtime.assetStore;
+    },
     sseBus,
     liveBridge,
     internalToken,
-    dataDir,
+    get dataDir() {
+      return runtime.dataDir;
+    },
     get port() {
       return runtimePort;
     },

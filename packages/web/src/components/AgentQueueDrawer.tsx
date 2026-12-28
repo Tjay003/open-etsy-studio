@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Clock, Loader2, Trash2, X, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, Loader2, RotateCcw, Trash2, X, XCircle } from "lucide-react";
 import { studioApi } from "../lib/api";
 import type { AgentTaskRecord } from "../lib/types";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -21,6 +21,8 @@ const KIND_LABELS: Record<string, string> = {
   "scene.prompts": "Write I2I Prompts",
   "listing.audit": "SEO Audit",
   "listing.full": "Copy + Scenes",
+  "shop.analyze_theme": "Analyze Shop Theme",
+  "shop.analyze_slot_theme": "Analyze Slot Theme",
 };
 
 function taskBadge(status: string) {
@@ -52,6 +54,22 @@ export function AgentQueueDrawer({
   const [error, setError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<"cancel" | "clear" | null>(null);
   const [confirmMode, setConfirmMode] = useState<"cancel" | "clear" | null>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+
+  const handleRetryTask = async (taskId: string) => {
+    setRetryingId(taskId);
+    setError(null);
+    try {
+      await studioApi.retryTask(taskId);
+      const next = await studioApi.listTasks({ shopId });
+      setTasks(next);
+      onTasksChanged?.();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not retry task");
+    } finally {
+      setRetryingId(null);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -219,7 +237,18 @@ export function AgentQueueDrawer({
                     )}
                     <div className="flex items-center justify-between font-mono text-[10px] text-muted">
                       <span>{task.product_id ? `ID: ${task.product_id.slice(0, 8)}` : "Shop task"}</span>
-                      <span className="inline-flex items-center gap-1">
+                      <span className="inline-flex items-center gap-2">
+                        {(task.status === "failed" || task.status === "cancelled") && (
+                          <button
+                            type="button"
+                            disabled={retryingId === task.id}
+                            onClick={() => void handleRetryTask(task.id)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded border border-line bg-bg-2 px-1.5 py-0.5 font-sans text-[10px] font-bold text-ink hover:bg-accent-soft"
+                          >
+                            <RotateCcw size={10} />
+                            <span>{retryingId === task.id ? "Retrying…" : "Retry"}</span>
+                          </button>
+                        )}
                         {task.status === "completed" && (
                           <CheckCircle2 size={11} className="text-ok-fg" aria-hidden="true" />
                         )}

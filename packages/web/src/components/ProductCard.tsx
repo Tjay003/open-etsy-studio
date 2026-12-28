@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import {
   Check,
   ExternalLink,
+  Eye,
   Image as ImageIcon,
   RotateCcw,
   Trash2,
@@ -23,6 +24,8 @@ export interface ProductCardProps {
   onToggleSelect: (productId: string) => void;
   onToggleListed: (product: ProductListItem, nextListed: boolean) => void;
   onSaveCustomPrice: (product: ProductListItem, price: string | null) => Promise<void>;
+  onSaveCost?: (product: ProductListItem, cost: string | null) => Promise<void>;
+  onViewDetails?: (product: ProductListItem) => void;
   onTrash: (product: ProductListItem) => void;
   onRestore: (product: ProductListItem) => void;
   onDeleteForever: (product: ProductListItem) => void;
@@ -35,6 +38,8 @@ export function ProductCard({
   onToggleSelect,
   onToggleListed,
   onSaveCustomPrice,
+  onSaveCost,
+  onViewDetails,
   onTrash,
   onRestore,
   onDeleteForever,
@@ -42,6 +47,9 @@ export function ProductCard({
   const [editingPrice, setEditingPrice] = useState(false);
   const [priceDraft, setPriceDraft] = useState(product.custom_listing_price ?? "");
   const [savingPrice, setSavingPrice] = useState(false);
+  const [editingCost, setEditingCost] = useState(false);
+  const [costDraft, setCostDraft] = useState(product.quotation_price ?? product.aliexpress_price ?? "");
+  const [savingCost, setSavingCost] = useState(false);
 
   const isTrashed = Boolean(product.trashed_at);
   const listed = isProductListed(product.status);
@@ -73,6 +81,17 @@ export function ProductCard({
       setEditingPrice(false);
     } finally {
       setSavingPrice(false);
+    }
+  };
+
+  const commitCost = async (next: string | null) => {
+    if (!onSaveCost) return;
+    setSavingCost(true);
+    try {
+      await onSaveCost(product, next);
+      setEditingCost(false);
+    } finally {
+      setSavingCost(false);
     }
   };
 
@@ -126,6 +145,18 @@ export function ProductCard({
             </span>
           </div>
 
+          {onViewDetails && (
+            <button
+              type="button"
+              onClick={() => onViewDetails(product)}
+              title="Inspect raw supplier details"
+              aria-label={`Inspect supplier details for ${formatItemNumber(product.item_number)}`}
+              className="inline-flex min-h-[30px] cursor-pointer items-center justify-center rounded-control border border-hair bg-card px-2 text-muted hover:border-line hover:text-ink"
+            >
+              <Eye size={12} aria-hidden="true" />
+            </button>
+          )}
+
           <Link
             to={`/studio/${product.id}`}
             className="line-clamp-2 font-display text-sm font-bold leading-snug text-ink hover:text-accent-text"
@@ -143,12 +174,49 @@ export function ProductCard({
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hair pt-2.5 text-xs">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-mono text-muted">
-            Cost:{" "}
-            <strong className="text-ink">
-              {product.quotation_price || product.aliexpress_price || "—"}
-            </strong>
-          </span>
+          {editingCost ? (
+            <div className="flex items-center gap-1">
+              <span className="font-mono text-muted">Cost:</span>
+              <input
+                type="text"
+                value={costDraft}
+                onChange={(e) => setCostDraft(e.target.value)}
+                placeholder="12.50"
+                disabled={savingCost}
+                className="h-7 w-16 rounded-sm border border-line bg-card px-1.5 font-mono text-xs text-ink"
+              />
+              <button
+                type="button"
+                disabled={savingCost}
+                onClick={() => void commitCost(costDraft.trim() || null)}
+                className="cursor-pointer rounded-sm border border-line bg-accent px-1.5 py-0.5 text-[10px] font-bold text-accent-on"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingCost(false)}
+                className="cursor-pointer px-1 text-[10px] text-muted hover:text-ink"
+              >
+                ×
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setCostDraft(product.quotation_price ?? product.aliexpress_price ?? "");
+                setEditingCost(true);
+              }}
+              className="cursor-pointer font-mono text-muted hover:text-accent-text hover:underline"
+              title="Click to edit supplier cost"
+            >
+              Cost:{" "}
+              <strong className="text-ink">
+                {product.quotation_price || product.aliexpress_price || "—"}
+              </strong>
+            </button>
+          )}
           <span aria-hidden="true" className="text-muted">
             →
           </span>
@@ -231,6 +299,18 @@ export function ProductCard({
               />
               <span>Posted on Etsy</span>
             </label>
+          )}
+
+          {onViewDetails && (
+            <button
+              type="button"
+              onClick={() => onViewDetails(product)}
+              title="Inspect raw supplier details"
+              aria-label={`Inspect supplier details for ${formatItemNumber(product.item_number)}`}
+              className="inline-flex min-h-[30px] cursor-pointer items-center justify-center rounded-control border border-hair bg-card px-2 text-muted hover:border-line hover:text-ink"
+            >
+              <Eye size={12} aria-hidden="true" />
+            </button>
           )}
 
           <Link

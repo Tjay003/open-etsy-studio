@@ -1,11 +1,23 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Bot, Check, Chrome, Copy, HardDrive, RefreshCw, Terminal } from "lucide-react";
-import { buildMcpConfigJson } from "../lib/prompts";
-import type { StudioStatus } from "../lib/types";
+import {
+  Bot,
+  Check,
+  Chrome,
+  Copy,
+  FolderOpen,
+  HardDrive,
+  Loader2,
+  RefreshCw,
+  Terminal,
+} from "lucide-react";
+import { studioApi } from "../lib/api";
+import { buildLiveBridgeCommand, buildMcpConfigJson } from "../lib/prompts";
+import type { StorageConfigInfo, StorageInspection, StudioStatus } from "../lib/types";
 
 export interface AgentConnectPageProps {
   status: StudioStatus;
+  onStatusRefresh: () => Promise<void>;
   onToast: (toast: { tone: "ok" | "info" | "error"; title: string; detail?: string }) => void;
 }
 
@@ -17,16 +29,44 @@ node packages/mcp/dist/cli.js studio_product_build_contact_sheet '{"productId":"
 node packages/mcp/dist/cli.js studio_draft_save '{"productId":"<productId>","title":"...","description":"...","tags":["..."],"category":"..."}'
 node packages/mcp/dist/cli.js studio_scene_import_and_scrub '{"productId":"<productId>","scenes":[{"filePath":"./clean-hero.png","presetKey":"hero","prompt":"...","approved":true}]}'`;
 
-const BRIDGE_CMD =
-  'node /path/to/open-etsy-studio/packages/mcp/dist/cli.js wait --agent "Antigravity" --capabilities vision,image_gen';
-
-export function AgentConnectPage({ status, onToast }: AgentConnectPageProps) {
+export function AgentConnectPage({
+  status,
+  onStatusRefresh,
+  onToast,
+}: AgentConnectPageProps) {
   const [clientTab, setClientTab] = useState<"antigravity" | "claude" | "cursor" | "codex">(
     "antigravity",
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const snippet = buildMcpConfigJson("/path/to/open-etsy-studio", clientTab);
+  const [storage, setStorage] = useState<StorageConfigInfo | null>(null);
+  const [dataDirInput, setDataDirInput] = useState(status.dataDir);
+  const [exportDirInput, setExportDirInput] = useState(status.exportDir ?? "");
+  const [migrationMode, setMigrationMode] = useState<"copy" | "move" | "switch">("copy");
+  const [inspection, setInspection] = useState<StorageInspection | null>(null);
+  const [checkingPath, setCheckingPath] = useState(false);
+  const [pickingField, setPickingField] = useState<"data" | "export" | null>(null);
+  const [savingDataDir, setSavingDataDir] = useState(false);
+  const [savingExportDir, setSavingExportDir] = useState(false);
+
+  useEffect(() => {
+    studioApi
+      .getStorageConfig()
+      .then((info) => {
+        setStorage(info);
+        setDataDirInput(info.dataDir);
+        setExportDirInput(info.exportDir ?? "");
+        setInspection(info.inspection);
+      })
+      .catch(() => {
+        // Ignore if offline
+      });
+  }, [status.dataDir, status.exportDir]);
+
+  const repoRoot = status.repoRoot || storage?.repoRoot || "/path/to/open-etsy-studio";
+  const configPath = status.configPath || storage?.configPath || "~/.open-etsy-studio/config.json";
+  const bridgeCmd = buildLiveBridgeCommand(repoRoot, status.dataDir);
+  const snippet = buildMcpConfigJson(repoRoot, clientTab);
   const primaryListener = status.agentListeners?.[0] ?? null;
   const displayCapabilities =
     primaryListener?.capabilities ?? status.agentHeartbeat?.capabilities ?? [];
@@ -42,17 +82,118 @@ export function AgentConnectPage({ status, onToast }: AgentConnectPageProps) {
     }
   };
 
+  const handleInspect = async (target: string) => {
+    if (!target.trim()) return;
+    setCheckingPath(true);
+    try {
+      const res = await studioApi.inspectStorageFolder(target.trim());
+      setInspection(res.inspection);
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not inspect folder",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setCheckingPath(false);
+    }
+  };
+
+  const handleBrowse = async (field: "data" | "export") => {
+    setPickingField(field);
+    try {
+      const initial = field === "data" ? dataDirInput : exportDirInput;
+      const res = await studioApi.pickFolder(initial || undefined);
+      if (!res.supported) {
+        onToast({
+          tone: "info",
+          title: "Folder picker unavailable",
+          detail: "Type or paste the folder path directly.",
+        });
+        return;
+      }
+      if (!res.cancelled && res.path) {
+        if (field === "data") {
+          setDataDirInput(res.path);
+          void handleInspect(res.path);
+        } else {
+          setExportDirInput(res.path);
+        }
+      }
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Folder picker failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setPickingField(null);
+    }
+  };
+
+  const handleApplyDataDir = async () => {
+    setSavingDataDir(true);
+    try {
+      const res = await studioApi.updateStorageConfig({
+        dataDir: dataDirInput.trim() || null,
+        mode: migrationMode,
+      });
+      setStorage(res);
+      setDataDirInput(res.dataDir);
+      setInspection(res.inspection);
+      await onStatusRefresh();
+      onToast({
+        tone: "ok",
+        title: res.swapped ? "Data folder switched live!" : "Data folder config saved",
+        detail: res.dataDir,
+      });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not switch data folder",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setSavingDataDir(false);
+    }
+  };
+
+  const handleSaveExportDir = async (clear = false) => {
+    setSavingExportDir(true);
+    try {
+      const res = await studioApi.updateStorageConfig({
+        exportDir: clear ? null : exportDirInput.trim() || null,
+      });
+      setStorage(res);
+      setExportDirInput(res.exportDir ?? "");
+      await onStatusRefresh();
+      onToast({
+        tone: "ok",
+        title: clear ? "Direct export folder cleared" : "Direct export folder saved",
+        detail: res.exportDir ?? "Browser ZIP download only.",
+      });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not save export folder",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setSavingExportDir(false);
+    }
+  };
+
   return (
     <div className="mx-auto w-full max-w-4xl space-y-6 p-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="mono-head">Agent Setup</p>
+          <p className="mono-head">Agent &amp; Storage</p>
           <h1 className="font-display text-2xl font-bold text-ink">
-            Connect Your AI Agent & Clipper
+            Connect Your AI Agent &amp; PC Folders
           </h1>
           <p className="mt-1 text-sm text-muted">
-            Zero API keys required. Connect Antigravity, Claude Code, Cursor, or Codex directly to
-            your local SQLite Studio over MCP stdio or `studio-cli`.
+            Zero API keys required. Choose where Studio stores your database and exports on your PC,
+            and copy ready-to-paste MCP commands using your real local paths.
           </p>
         </div>
         <Link to="/setup" className="btn-secondary min-h-[38px] text-xs">
@@ -61,6 +202,7 @@ export function AgentConnectPage({ status, onToast }: AgentConnectPageProps) {
         </Link>
       </header>
 
+      {/* Live Agent Status */}
       <section className="card flex flex-wrap items-center justify-between gap-4 p-5">
         <div className="flex items-center gap-3">
           <span
@@ -135,6 +277,158 @@ export function AgentConnectPage({ status, onToast }: AgentConnectPageProps) {
         </div>
       </section>
 
+      {/* Local Storage & Folders Configuration */}
+      <section className="card space-y-5 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <HardDrive size={18} className="text-accent-text" aria-hidden="true" />
+            <div>
+              <h2 className="font-display text-base font-bold text-ink">
+                Local Storage &amp; Processing Folders
+              </h2>
+              <p className="text-xs text-muted">
+                Saved in <code className="font-mono text-ink">{configPath}</code> — shared
+                automatically across Server, Bridge, CLI, and MCP.
+              </p>
+            </div>
+          </div>
+          <span className="chip border-hair bg-bg-2 font-mono text-[10px]">
+            source: {storage?.dataDirSource ?? status.dataDirSource ?? "default"}
+          </span>
+        </div>
+
+        {/* Data & Processing Folder */}
+        <div className="space-y-2.5 rounded-control border border-hair bg-bg p-4">
+          <label htmlFor="storage-data-dir" className="label">
+            Data &amp; Processing Folder (studio.db, raw photos, contact sheets, clean scenes)
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <input
+              id="storage-data-dir"
+              value={dataDirInput}
+              onChange={(e) => setDataDirInput(e.target.value)}
+              placeholder="e.g. D:\EtsyStudio"
+              className="input min-h-[38px] flex-1 font-mono text-xs"
+            />
+            <button
+              type="button"
+              disabled={pickingField !== null}
+              onClick={() => void handleBrowse("data")}
+              className="btn-secondary min-h-[38px] text-xs"
+            >
+              {pickingField === "data" ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <FolderOpen size={13} />
+              )}
+              <span>Browse…</span>
+            </button>
+            <button
+              type="button"
+              disabled={checkingPath}
+              onClick={() => void handleInspect(dataDirInput)}
+              className="btn-secondary min-h-[38px] text-xs"
+            >
+              {checkingPath ? "Checking…" : "Inspect"}
+            </button>
+          </div>
+
+          {inspection && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+              <span
+                className={`chip border-line ${
+                  inspection.writable ? "bg-ok-bg text-ok-fg" : "bg-danger-bg text-danger-fg"
+                }`}
+              >
+                {inspection.writable ? "Writable" : "Not writable"}
+              </span>
+              <span className="chip border-hair bg-card text-ink">
+                {inspection.hasStudioDb ? "Existing studio.db found" : "New / empty folder"}
+              </span>
+              {inspection.hasAssetsDir && (
+                <span className="chip border-hair bg-card text-muted">
+                  {inspection.assetFileCount} asset file(s)
+                </span>
+              )}
+              {inspection.error && (
+                <span className="font-semibold text-danger-fg">{inspection.error}</span>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <select
+              value={migrationMode}
+              onChange={(e) => setMigrationMode(e.target.value as "copy" | "move" | "switch")}
+              aria-label="Folder switch mode"
+              className="h-9 rounded-control border border-line bg-card px-2.5 text-xs font-semibold text-ink"
+            >
+              <option value="copy">Copy current data to new folder (safe)</option>
+              <option value="move">Move current data to new folder</option>
+              <option value="switch">Switch / Open existing folder (no copy)</option>
+            </select>
+            <button
+              type="button"
+              disabled={savingDataDir}
+              onClick={() => void handleApplyDataDir()}
+              className="btn-primary min-h-[36px] text-xs"
+            >
+              {savingDataDir ? <Loader2 size={13} className="animate-spin" /> : null}
+              <span>Apply Data Folder</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Optional Direct Export Folder */}
+        <div className="space-y-2.5 rounded-control border border-hair bg-bg p-4">
+          <label htmlFor="storage-export-dir" className="label">
+            Direct Export Folder (Optional — save clean listing folders &amp; ZIPs straight to PC)
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <input
+              id="storage-export-dir"
+              value={exportDirInput}
+              onChange={(e) => setExportDirInput(e.target.value)}
+              placeholder="e.g. D:\EtsyExports (leave blank for browser ZIP only)"
+              className="input min-h-[38px] flex-1 font-mono text-xs"
+            />
+            <button
+              type="button"
+              disabled={pickingField !== null}
+              onClick={() => void handleBrowse("export")}
+              className="btn-secondary min-h-[38px] text-xs"
+            >
+              {pickingField === "export" ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <FolderOpen size={13} />
+              )}
+              <span>Browse…</span>
+            </button>
+            <button
+              type="button"
+              disabled={savingExportDir}
+              onClick={() => void handleSaveExportDir(false)}
+              className="btn-primary min-h-[38px] text-xs"
+            >
+              {savingExportDir ? <Loader2 size={13} className="animate-spin" /> : null}
+              <span>Save</span>
+            </button>
+            {status.exportDir && (
+              <button
+                type="button"
+                disabled={savingExportDir}
+                onClick={() => void handleSaveExportDir(true)}
+                className="btn-secondary min-h-[38px] text-xs"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Live Session Bridge */}
       <section className="card space-y-3 border-2 border-line bg-bg-2 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -145,7 +439,7 @@ export function AgentConnectPage({ status, onToast }: AgentConnectPageProps) {
           </div>
           <button
             type="button"
-            onClick={() => void copy("bridge-cmd", BRIDGE_CMD)}
+            onClick={() => void copy("bridge-cmd", bridgeCmd)}
             className="btn-secondary min-h-[30px] px-2.5 text-[11px]"
           >
             {copiedKey === "bridge-cmd" ? <Check size={12} /> : <Copy size={12} />}
@@ -153,20 +447,19 @@ export function AgentConnectPage({ status, onToast }: AgentConnectPageProps) {
           </button>
         </div>
         <p className="text-xs text-muted">
-          Say{" "}
+          Pre-filled with your real repo &amp; data paths. Say{" "}
           <code className="font-mono font-semibold text-ink">
             &quot;Run open-etsy-studio in live session mode&quot;
           </code>{" "}
-          in Antigravity, Claude Code, or Cursor. The agent launches this server and parks a{" "}
-          <code className="font-mono text-ink">wait</code> listener so every{" "}
-          <strong>Generate Copy</strong> or <strong>Generate Scenes</strong> click wakes it
-          automatically.
+          so every <strong>Generate Copy</strong> or <strong>Generate Scenes</strong> click wakes
+          your agent automatically.
         </p>
         <pre className="overflow-x-auto rounded-control border-2 border-line bg-terminal-bg p-3 font-mono text-xs leading-relaxed text-terminal-fg">
-          {BRIDGE_CMD}
+          {bridgeCmd}
         </pre>
       </section>
 
+      {/* MCP Config Snippets */}
       <section className="card space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-base font-bold text-ink">MCP Configuration Snippets</h2>
@@ -207,10 +500,9 @@ export function AgentConnectPage({ status, onToast }: AgentConnectPageProps) {
           </button>
           <pre className="overflow-x-auto pr-20 font-mono text-xs leading-relaxed">{snippet}</pre>
         </div>
-
         <p className="text-xs text-muted">
-          Replace <code className="font-mono text-ink">/path/to/open-etsy-studio</code> with your
-          local clone path.
+          Pre-filled with <code className="font-mono text-ink">{repoRoot}</code>. Server URL:{" "}
+          <code className="font-mono text-ink">{status.serverUrl}</code>.
         </p>
       </section>
 
@@ -234,35 +526,17 @@ export function AgentConnectPage({ status, onToast }: AgentConnectPageProps) {
         </pre>
       </section>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <section className="card space-y-2 p-5">
-          <div className="flex items-center gap-2">
-            <HardDrive size={16} className="text-accent-text" aria-hidden="true" />
-            <h2 className="font-display text-sm font-bold text-ink">Local Data Isolation</h2>
-          </div>
-          <p className="text-xs text-muted">
-            Database, scrubbed photos, and contact sheets live strictly on your machine:
-          </p>
-          <code className="block break-all rounded-control border border-hair bg-bg px-2.5 py-2 font-mono text-[11px] text-ink">
-            {status.dataDir}
-          </code>
-          <p className="text-xs text-muted">
-            Server URL: <code className="font-mono text-ink">{status.serverUrl}</code>
-          </p>
-        </section>
-
-        <section className="card space-y-2 p-5">
-          <div className="flex items-center gap-2">
-            <Chrome size={16} className="text-accent-text" aria-hidden="true" />
-            <h2 className="font-display text-sm font-bold text-ink">Chrome Extension Clipper</h2>
-          </div>
-          <ol className="space-y-1 text-xs text-muted">
-            <li>1. Visit <code className="font-mono text-ink">chrome://extensions</code> → Developer mode.</li>
-            <li>2. Click <strong>Load unpacked</strong> → choose <code className="font-mono text-ink">extension/</code>.</li>
-            <li>3. Refresh this Studio tab — pairing happens automatically with zero sign-in.</li>
-          </ol>
-        </section>
-      </div>
+      <section className="card space-y-2 p-5">
+        <div className="flex items-center gap-2">
+          <Chrome size={16} className="text-accent-text" aria-hidden="true" />
+          <h2 className="font-display text-sm font-bold text-ink">Chrome Extension Clipper</h2>
+        </div>
+        <ol className="space-y-1 text-xs text-muted">
+          <li>1. Visit <code className="font-mono text-ink">chrome://extensions</code> → Developer mode.</li>
+          <li>2. Click <strong>Load unpacked</strong> → choose <code className="font-mono text-ink">{repoRoot}/extension</code>.</li>
+          <li>3. Refresh this Studio tab — pairing happens automatically with zero sign-in.</li>
+        </ol>
+      </section>
     </div>
   );
 }

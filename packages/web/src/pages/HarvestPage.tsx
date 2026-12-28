@@ -1,6 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, CheckCircle2, Chrome, Loader2, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  CheckCircle2,
+  Chrome,
+  Loader2,
+  Pause,
+  Pin,
+  Play,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
 import { formatItemNumber } from "@open-etsy-studio/core/browser";
 import { studioApi } from "../lib/api";
 import type { ProductListItem, ShopRecord } from "../lib/types";
@@ -22,11 +32,26 @@ export function HarvestPage({ activeShop, onToast }: HarvestPageProps) {
   const [sourceUrl, setSourceUrl] = useState("");
   const [notes, setNotes] = useState("");
   const [files, setFiles] = useState<File[]>([]);
+  const [referenceIndex, setReferenceIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [createdProduct, setCreatedProduct] = useState<ProductListItem | null>(null);
   const [extensionConnected, setExtensionConnected] = useState(false);
   const [queueState, setQueueState] = useState<ExtensionQueueState | null>(null);
   const [bulkUrls, setBulkUrls] = useState("");
+  const [autoQueueCopy, setAutoQueueCopy] = useState(true);
+
+  const previews = useMemo(
+    () => files.map((file) => ({ file, url: URL.createObjectURL(file) })),
+    [files],
+  );
+  const previewsRef = useRef(previews);
+  previewsRef.current = previews;
+
+  useEffect(() => {
+    return () => {
+      previews.forEach((p) => URL.revokeObjectURL(p.url));
+    };
+  }, [previews]);
 
   useEffect(() => {
     const checkDom = () => {
@@ -45,7 +70,11 @@ export function HarvestPage({ activeShop, onToast }: HarvestPageProps) {
       } else if (event.data.type === "STUDIO_QUEUE_STATE") {
         setQueueState(event.data.queue ?? null);
       } else if (event.data.type === "STUDIO_QUEUE_ERROR" && event.data.error) {
-        onToast({ tone: "error", title: "Extension queue error", detail: String(event.data.error) });
+        onToast({
+          tone: "error",
+          title: "Extension queue error",
+          detail: String(event.data.error),
+        });
       }
     };
 
@@ -53,12 +82,33 @@ export function HarvestPage({ activeShop, onToast }: HarvestPageProps) {
     return () => window.removeEventListener("message", handleMessage);
   }, [onToast]);
 
+  // Global Ctrl+V clipboard image paste into the dropzone
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const images = Array.from(e.clipboardData?.files ?? []).filter((f) =>
+        f.type.startsWith("image/"),
+      );
+      if (images.length === 0) return;
+      e.preventDefault();
+      const stamp = Date.now();
+      const named = images.map((f, i) => {
+        const ext = f.type.split("/")[1] || "png";
+        return new File([f], `pasted-${stamp}-${i + 1}.${ext}`, { type: f.type });
+      });
+      setFiles((prev) => [...prev, ...named].slice(0, 48));
+      onToast({ tone: "info", title: `Pasted ${named.length} image(s) from clipboard` });
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, [onToast]);
+
   const handleAddFiles = (incoming: File[]) => {
-    setFiles((prev) => [...prev, ...incoming]);
+    setFiles((prev) => [...prev, ...incoming].slice(0, 48));
   };
 
   const handleRemoveFile = (index: number) => {
     setFiles((prev) => prev.filter((_, i) => i !== index));
+    setReferenceIndex((cur) => (index === cur ? 0 : index < cur ? Math.max(0, cur - 1) : cur));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -80,6 +130,9 @@ export function HarvestPage({ activeShop, onToast }: HarvestPageProps) {
       fd.set("quotationPrice", quotationPrice.trim());
       fd.set("sourceUrl", sourceUrl.trim());
       fd.set("notes", notes.trim());
+      if (files.length > 0) {
+        fd.set("referenceIndex", String(Math.min(referenceIndex, files.length - 1)));
+      }
       for (const file of files) fd.append("files", file);
 
       const res = await studioApi.createProduct(fd);
@@ -89,6 +142,7 @@ export function HarvestPage({ activeShop, onToast }: HarvestPageProps) {
       setSourceUrl("");
       setNotes("");
       setFiles([]);
+      setReferenceIndex(0);
       onToast({
         tone: "ok",
         title: `Added ${formatItemNumber(res.product.item_number)}`,
@@ -105,33 +159,42 @@ export function HarvestPage({ activeShop, onToast }: HarvestPageProps) {
     }
   };
 
+  const validBulkUrls = bulkUrls
+    .split(/\r?\n/)
+    .map((u) => u.trim())
+    .filter((u) => /^https?:\/\//i.test(u));
+
   const handleEnqueueBulk = () => {
-    const urls = bulkUrls
-      .split(/\r?\n/)
-      .map((u) => u.trim())
-      .filter((u) => /^https?:\/\//i.test(u));
-    if (urls.length === 0) {
+    if (validBulkUrls.length === 0) {
       onToast({ tone: "error", title: "Paste at least one product URL" });
       return;
     }
     window.postMessage(
-      { type: "STUDIO_HARVEST_BULK", urls, autoQueueCopy: false },
+      { type: "STUDIO_HARVEST_BULK", urls: validBulkUrls, autoQueueCopy },
       "*",
     );
     setBulkUrls("");
-    onToast({ tone: "info", title: `Sent ${urls.length} URL(s) to Clipper extension` });
+    onToast({ tone: "info", title: `Sent ${validBulkUrls.length} URL(s) to Clipper extension` });
   };
+
+  const sendQueueCmd = (type: string) => {
+    window.postMessage({ type }, "*");
+  };
+
+  const queueItems = queueState?.items ?? [];
+  const queueRunning = queueState?.status === "running";
+  const doneCount = queueItems.filter((i) => i.status === "done" || i.status === "completed").length;
+  const failedCount = queueItems.filter((i) => i.status === "failed").length;
 
   return (
     <div className="mx-auto w-full max-w-4xl space-y-6 p-6">
       <header className="space-y-1">
         <p className="mono-head">Step 1 · Add Products</p>
         <h1 className="font-display text-2xl font-bold text-ink">
-          Add raw supplier photos & specs
+          Add raw supplier photos &amp; specs
         </h1>
         <p className="text-sm text-muted">
-          Drop photos from AliExpress, suppliers, or your computer. Sharp strips EXIF, XMP, IPTC,
-          and C2PA metadata automatically before saving to{" "}
+          Drop photos, click to browse, or press <kbd className="rounded border border-hair bg-bg-2 px-1.5 font-mono text-[11px]">Ctrl+V</kbd> anywhere to paste screenshots. Sharp strips EXIF/C2PA automatically before saving to{" "}
           <strong className="text-ink">{activeShop?.shop_name ?? "your shop"}</strong>.
         </p>
       </header>
@@ -148,49 +211,185 @@ export function HarvestPage({ activeShop, onToast }: HarvestPageProps) {
                 Added {formatItemNumber(createdProduct.item_number)} — {createdProduct.title}
               </div>
               <div className="text-xs opacity-90">
-                Raw photos cleaned & ready for your AI agent or Studio workbench.
+                Raw photos cleaned &amp; ready for your AI agent or Studio workbench.
               </div>
             </div>
           </div>
-          <Link
-            to={`/studio/${createdProduct.id}`}
-            className="btn-primary min-h-[36px] text-xs"
-          >
+          <Link to={`/studio/${createdProduct.id}`} className="btn-primary min-h-[36px] text-xs">
             <span>Open in Studio →</span>
             <ArrowRight size={13} aria-hidden="true" />
           </Link>
         </div>
       )}
 
+      {/* Chrome Clipper Bulk Queue */}
+      <section className="card space-y-3 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Chrome size={17} className="text-accent-text" aria-hidden="true" />
+            <h2 className="font-display text-base font-bold text-ink">
+              Chrome Clipper Bulk Harvest Queue
+            </h2>
+          </div>
+          <span
+            className={`chip border-line ${
+              extensionConnected ? "bg-ok-bg text-ok-fg" : "bg-bg-2 text-muted"
+            }`}
+          >
+            {extensionConnected ? "Extension Connected" : "Extension Not Detected"}
+          </span>
+        </div>
+
+        <textarea
+          rows={3}
+          value={bulkUrls}
+          onChange={(e) => setBulkUrls(e.target.value)}
+          placeholder={"https://www.aliexpress.com/item/1234567890.html\nhttps://www.aliexpress.us/item/9876543210.html"}
+          className="input min-h-[80px] py-2 font-mono text-xs"
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-ink">
+            <input
+              type="checkbox"
+              checked={autoQueueCopy}
+              onChange={(e) => setAutoQueueCopy(e.target.checked)}
+              className="h-4 w-4 accent-accent"
+            />
+            Auto-queue copy when product lands
+          </label>
+          <button
+            type="button"
+            disabled={!extensionConnected || validBulkUrls.length === 0}
+            onClick={handleEnqueueBulk}
+            className="btn-primary min-h-[36px] text-xs"
+          >
+            <Play size={13} />
+            <span>
+              Start harvest · {validBulkUrls.length}{" "}
+              {validBulkUrls.length === 1 ? "link" : "links"}
+            </span>
+          </button>
+        </div>
+
+        {queueItems.length > 0 && (
+          <div className="space-y-2 border-t border-hair pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-xs text-muted">
+                Queue: {doneCount}/{queueItems.length} done
+                {failedCount > 0 ? ` · ${failedCount} failed` : ""} ({queueState?.status ?? "idle"})
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendQueueCmd(queueRunning ? "STUDIO_QUEUE_PAUSE" : "STUDIO_QUEUE_RESUME")
+                  }
+                  className="btn-secondary min-h-[30px] px-2.5 text-[11px]"
+                >
+                  {queueRunning ? <Pause size={12} /> : <Play size={12} />}
+                  <span>{queueRunning ? "Pause" : "Resume"}</span>
+                </button>
+                {failedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => sendQueueCmd("STUDIO_QUEUE_RETRY")}
+                    className="btn-secondary min-h-[30px] px-2.5 text-[11px]"
+                  >
+                    <RotateCcw size={12} />
+                    <span>Retry Failed</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => sendQueueCmd("STUDIO_QUEUE_CLEAR")}
+                  className="btn-secondary min-h-[30px] px-2.5 text-[11px]"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+            <div className="max-h-40 divide-y divide-hair overflow-y-auto rounded-control border border-hair bg-bg">
+              {queueItems.map((item, idx) => (
+                <div
+                  key={`${item.url}-${idx}`}
+                  className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px]"
+                >
+                  <span className="truncate font-mono text-ink">{item.url}</span>
+                  <span
+                    className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      item.status === "done" || item.status === "completed"
+                        ? "border-line bg-ok-bg text-ok-fg"
+                        : item.status === "failed"
+                          ? "border-line bg-danger-bg text-danger-fg"
+                          : "border-hair bg-card text-muted"
+                    }`}
+                  >
+                    {item.status ?? "pending"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Manual Upload Form */}
       <form onSubmit={(e) => void handleSubmit(e)} className="card space-y-5 p-6">
         <ScrubberDropzone
           label={
             files.length > 0
-              ? `Drop more photos (${files.length} selected)`
-              : "Drop supplier photos here, or click to browse"
+              ? `Drop more photos or Ctrl+V (${files.length} selected)`
+              : "Drop supplier photos here, click to browse, or press Ctrl+V"
           }
           disabled={submitting}
           onFiles={handleAddFiles}
         />
 
-        {files.length > 0 && (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            {files.map((file, idx) => (
-              <div
-                key={`${file.name}-${idx}`}
-                className="flex items-center justify-between gap-2 rounded-control border border-hair bg-bg px-2.5 py-2 text-xs"
-              >
-                <span className="truncate font-mono text-[11px] text-ink">{file.name}</span>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveFile(idx)}
-                  aria-label={`Remove ${file.name}`}
-                  className="cursor-pointer text-muted hover:text-danger-fg"
+        {previews.length > 0 && (
+          <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-5">
+            {previews.map((item, idx) => {
+              const isRef = idx === referenceIndex;
+              return (
+                <div
+                  key={`${item.file.name}-${idx}`}
+                  className={`overflow-hidden rounded-control border-2 bg-bg ${
+                    isRef ? "border-accent" : "border-hair"
+                  }`}
                 >
-                  <Trash2 size={13} aria-hidden="true" />
-                </button>
-              </div>
-            ))}
+                  <div className="relative aspect-square bg-bg-2">
+                    <img
+                      src={item.url}
+                      alt={item.file.name}
+                      className="h-full w-full object-cover"
+                    />
+                    {isRef && (
+                      <span className="absolute left-1 top-1 rounded-full border border-ink bg-accent px-1.5 font-mono text-[9px] font-bold text-accent-on">
+                        REF
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveFile(idx)}
+                      aria-label={`Remove ${item.file.name}`}
+                      className="absolute right-1 top-1 inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-line bg-card text-danger-fg"
+                    >
+                      <Trash2 size={10} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReferenceIndex(idx)}
+                    className={`flex w-full cursor-pointer items-center justify-center gap-1 py-1 text-[10px] font-bold ${
+                      isRef ? "bg-accent text-accent-on" : "bg-card text-muted hover:text-ink"
+                    }`}
+                  >
+                    <Pin size={10} />
+                    <span>{isRef ? "Reference" : "Set REF"}</span>
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -236,7 +435,7 @@ export function HarvestPage({ activeShop, onToast }: HarvestPageProps) {
 
         <div>
           <label htmlFor="harvest-notes" className="label">
-            Specs, dimensions & agent notes
+            Specs, dimensions &amp; agent notes
           </label>
           <textarea
             id="harvest-notes"
@@ -251,57 +450,10 @@ export function HarvestPage({ activeShop, onToast }: HarvestPageProps) {
         <div className="flex justify-end">
           <button type="submit" disabled={submitting} className="btn-primary px-5">
             {submitting && <Loader2 size={15} className="animate-spin" aria-hidden="true" />}
-            <span>Scrub & Add Product</span>
+            <span>Scrub &amp; Add Product</span>
           </button>
         </div>
       </form>
-
-      <section className="card space-y-3 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Chrome size={17} className="text-accent-text" aria-hidden="true" />
-            <h2 className="font-display text-base font-bold text-ink">
-              Chrome Clipper Bulk Queue Bridge
-            </h2>
-          </div>
-          <span
-            className={`chip border-line ${
-              extensionConnected ? "bg-ok-bg text-ok-fg" : "bg-bg-2 text-muted"
-            }`}
-          >
-            {extensionConnected ? "Extension Connected" : "Extension Not Detected"}
-          </span>
-        </div>
-
-        <p className="text-xs text-muted">
-          Paste AliExpress or supplier URLs (one per line) to send directly to the paired Open Etsy
-          Studio Clipper extension via <code className="font-mono">window.postMessage</code>.
-        </p>
-
-        <textarea
-          rows={3}
-          value={bulkUrls}
-          onChange={(e) => setBulkUrls(e.target.value)}
-          placeholder="https://www.aliexpress.com/item/1234567890.html"
-          className="input min-h-[76px] py-2 font-mono text-xs"
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="font-mono text-[11px] text-muted">
-            {queueState?.items && queueState.items.length > 0
-              ? `Extension queue: ${queueState.items.length} item(s) · ${queueState.status ?? "idle"}`
-              : "No items in extension queue"}
-          </div>
-          <button
-            type="button"
-            disabled={!extensionConnected || !bulkUrls.trim()}
-            onClick={handleEnqueueBulk}
-            className="btn-secondary min-h-[36px] text-xs"
-          >
-            Send URLs to Clipper
-          </button>
-        </div>
-      </section>
     </div>
   );
 }

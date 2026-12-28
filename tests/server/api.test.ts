@@ -1038,4 +1038,167 @@ describe("Live Session Bridge (/api/agent/wait)", () => {
     expect(body.task).toBeNull();
     expect(body.mode).toBe("http-bridge");
   });
+
+  it("supports storage config, slot template, analyze-theme, bulk-approve, retry, flow-bundle, scrubber format, save-to-disk, and sheets validation", async () => {
+    const prevCfg = process.env.OPEN_ETSY_STUDIO_CONFIG_PATH;
+    const prevDataEnv = process.env.OPEN_ETSY_STUDIO_DATA_DIR;
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "oes-parity-api-"));
+    const cfgPath = path.join(tempDir, "config.json");
+    process.env.OPEN_ETSY_STUDIO_CONFIG_PATH = cfgPath;
+    delete process.env.OPEN_ETSY_STUDIO_DATA_DIR;
+
+    const appDataDir = path.join(tempDir, "data");
+    const exportDir = path.join(tempDir, "exports");
+    const parityCtx = createStudioApp({
+      dataDir: appDataDir,
+      webDistDir: tempDir,
+      port: 4411,
+      internalToken: "parity-token-1234567890",
+    });
+
+    try {
+      const storageRes = await parityCtx.app.request("/api/storage/config");
+      expect(storageRes.status).toBe(200);
+      const storageBody = (await storageRes.json()) as {
+        dataDir: string;
+        repoRoot: string;
+        configPath: string;
+      };
+      expect(storageBody.repoRoot.length).toBeGreaterThan(0);
+      expect(storageBody.configPath).toBe(path.resolve(cfgPath));
+
+      const inspectRes = await parityCtx.app.request("/api/storage/inspect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: appDataDir }),
+      });
+      expect(inspectRes.status).toBe(200);
+      const inspectBody = (await inspectRes.json()) as {
+        inspection: { writable: boolean; hasStudioDb: boolean };
+      };
+      expect(inspectBody.inspection.writable).toBe(true);
+      expect(inspectBody.inspection.hasStudioDb).toBe(true);
+
+      // Set direct export folder
+      const setExportRes = await parityCtx.app.request("/api/storage/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ exportDir }),
+      });
+      expect(setExportRes.status).toBe(200);
+
+      // Create shop with parity fields
+      const shopRes = await parityCtx.app.request("/api/shops", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          shop_name: "Flow Parity Shop",
+          tagline: "Clean desk goods",
+          require_policy_footer: true,
+          policy_footer: "Packed with care.",
+          next_item_number: 10,
+        }),
+      });
+      expect(shopRes.status).toBe(201);
+      const shopId = ((await shopRes.json()) as { shop: { id: string } }).shop.id;
+
+      // Upload slot template image
+      const jpeg = await makeExifJpeg({ r: 100, g: 150, b: 200 });
+      const tplFd = new FormData();
+      tplFd.append("slotId", "scene-1");
+      tplFd.append("file", new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "tpl.jpg");
+      const tplRes = await parityCtx.app.request(`/api/shops/${shopId}/slot-template`, {
+        method: "POST",
+        body: tplFd,
+      });
+      expect(tplRes.status).toBe(201);
+      const tplBody = (await tplRes.json()) as { key: string };
+      expect(tplBody.key).toContain("templates/");
+
+      // Queue analyze-theme task
+      const inspoFd = new FormData();
+      inspoFd.append("files", new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "inspo.jpg");
+      const inspoRes = await parityCtx.app.request(`/api/shops/${shopId}/analyze-theme`, {
+        method: "POST",
+        body: inspoFd,
+      });
+      expect(inspoRes.status).toBe(201);
+      const inspoBody = (await inspoRes.json()) as { task: { id: string; kind: string } };
+      expect(inspoBody.task.kind).toBe("shop.analyze_theme");
+
+      // Retry task endpoint
+      const retryRes = await parityCtx.app.request(`/api/tasks/${inspoBody.task.id}/retry`, {
+        method: "POST",
+      });
+      expect(retryRes.status).toBe(201);
+
+      // Create product, draft, bulk approve, flow bundle, save-to-disk
+      const prodFd = new FormData();
+      prodFd.append("shopId", shopId);
+      prodFd.append("title", "Ceramic Tray");
+      prodFd.append("files", new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "ref.jpg");
+      const prodRes = await parityCtx.app.request("/api/products", { method: "POST", body: prodFd });
+      expect(prodRes.status).toBe(201);
+      const prodId = ((await prodRes.json()) as { product: { id: string; item_number: number } }).product.id;
+
+      const draftRes = await parityCtx.app.request(`/api/products/${prodId}/drafts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "Minimal Ceramic Catchall Tray",
+          description: "Smooth matte ceramic tray.\n\nPacked with care.",
+          tags: ["ceramic tray", "desk organizer"],
+          category: "Home & Living > Home Decor > Decorative Trays",
+        }),
+      });
+      expect(draftRes.status).toBe(201);
+
+      const bulkApproveRes = await parityCtx.app.request("/api/products/bulk-approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ productIds: [prodId] }),
+      });
+      expect(bulkApproveRes.status).toBe(200);
+      expect(((await bulkApproveRes.json()) as { approvedIds: string[] }).approvedIds).toEqual([prodId]);
+
+      const flowRes = await parityCtx.app.request(`/api/products/${prodId}/flow-bundle`);
+      expect(flowRes.status).toBe(200);
+      const flowZip = await JSZip.loadAsync(Buffer.from(await flowRes.arrayBuffer()));
+      expect(flowZip.file("PROMPT-PACK.txt")).not.toBeNull();
+      expect(flowZip.file("prompt-pack.json")).not.toBeNull();
+
+      const diskRes = await parityCtx.app.request("/api/export/save-to-disk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ productIds: [prodId], format: "zip" }),
+      });
+      expect(diskRes.status).toBe(200);
+      const diskBody = (await diskRes.json()) as { savedPath: string };
+      expect(fs.existsSync(diskBody.savedPath)).toBe(true);
+
+      // Scrubber output_format=webp
+      const scrubFd = new FormData();
+      scrubFd.append("output_format", "webp");
+      scrubFd.append("files", new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "probe.jpg");
+      const scrubRes = await parityCtx.app.request("/api/scrubber/scrub", { method: "POST", body: scrubFd });
+      expect(scrubRes.status).toBe(200);
+      const scrubBody = (await scrubRes.json()) as { results: Array<{ mimeType: string }> };
+      expect(scrubBody.results[0]?.mimeType).toBe("image/webp");
+
+      // Sheets sync rejects invalid/missing webhook
+      const sheetsRes = await parityCtx.app.request(`/api/shops/${shopId}/sheets/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(sheetsRes.status).toBe(400);
+    } finally {
+      parityCtx.close();
+      fs.rmSync(tempDir, { recursive: true, force: true });
+      if (prevCfg === undefined) delete process.env.OPEN_ETSY_STUDIO_CONFIG_PATH;
+      else process.env.OPEN_ETSY_STUDIO_CONFIG_PATH = prevCfg;
+      if (prevDataEnv === undefined) delete process.env.OPEN_ETSY_STUDIO_DATA_DIR;
+      else process.env.OPEN_ETSY_STUDIO_DATA_DIR = prevDataEnv;
+    }
+  });
 });

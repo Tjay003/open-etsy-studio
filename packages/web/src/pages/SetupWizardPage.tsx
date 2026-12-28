@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
@@ -7,6 +7,8 @@ import {
   Check,
   Chrome,
   Copy,
+  FolderOpen,
+  HardDrive,
   ImagePlus,
   Loader2,
   Sparkles,
@@ -15,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_SCENE_SLOTS,
+  DEFAULT_SHOP_RULES,
   ETSY_6_SCENE_SLOTS,
   formatPricingRuleSummary,
   formatSellPriceDisplay,
@@ -24,8 +27,8 @@ import {
   type SceneSlotConfig,
 } from "@open-etsy-studio/core/browser";
 import { studioApi } from "../lib/api";
-import { buildMcpConfigJson } from "../lib/prompts";
-import type { ShopRecord, StudioStatus } from "../lib/types";
+import { buildLiveBridgeCommand, buildMcpConfigJson } from "../lib/prompts";
+import type { ShopRecord, StorageInspection, StudioStatus } from "../lib/types";
 import { parseSceneSlots } from "../lib/types";
 import { BrandLogo } from "../components/BrandLogo";
 
@@ -37,11 +40,12 @@ export interface SetupWizardPageProps {
 }
 
 const STEPS = [
-  { id: 1, title: "Shop Identity", icon: Store },
-  { id: 2, title: "Pricing Rule", icon: Tag },
-  { id: 3, title: "Scene Slots", icon: ImagePlus },
-  { id: 4, title: "Connect Agent", icon: Bot },
-  { id: 5, title: "Clipper (Optional)", icon: Chrome },
+  { id: 1, title: "Working Folder", icon: HardDrive },
+  { id: 2, title: "Shop Identity", icon: Store },
+  { id: 3, title: "Pricing Rule", icon: Tag },
+  { id: 4, title: "Scene Slots", icon: ImagePlus },
+  { id: 5, title: "Connect Agent", icon: Bot },
+  { id: 6, title: "Clipper (Optional)", icon: Chrome },
 ] as const;
 
 const ROUNDING_CHOICES: Array<{ value: PricingRounding; label: string }> = [
@@ -60,14 +64,24 @@ export function SetupWizardPage({
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const [saving, setSaving] = useState(false);
+  const [skipping, setSkipping] = useState(false);
+
+  const [dataDirInput, setDataDirInput] = useState(status.dataDir);
+  const [exportDirInput, setExportDirInput] = useState(status.exportDir ?? "");
+  const [inspection, setInspection] = useState<StorageInspection | null>(null);
+  const [checkingPath, setCheckingPath] = useState(false);
+  const [pickingField, setPickingField] = useState<"data" | "export" | null>(null);
+  const [applyingFolder, setApplyingFolder] = useState(false);
 
   const [shopName, setShopName] = useState(activeShop?.shop_name ?? "My Etsy Shop");
   const [niche, setNiche] = useState(activeShop?.niche ?? "");
   const [voice, setVoice] = useState(
-    activeShop?.voice ?? "Warm, clear, grounded editorial tone — no hype or filler.",
+    activeShop?.voice?.trim() ? activeShop.voice : DEFAULT_SHOP_RULES.voice,
   );
   const [bannedLanguage, setBannedLanguage] = useState(
-    activeShop?.banned_language ?? "elevate your space, timeless elegance, must-have, game-changer",
+    activeShop?.banned_language?.trim()
+      ? activeShop.banned_language
+      : DEFAULT_SHOP_RULES.banned_language,
   );
   const [policyFooter, setPolicyFooter] = useState(activeShop?.policy_footer ?? "");
 
@@ -89,6 +103,132 @@ export function SetupWizardPage({
     "antigravity",
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    studioApi
+      .inspectStorageFolder(status.dataDir)
+      .then((res) => {
+        if (active) setInspection(res.inspection);
+      })
+      .catch(() => {
+        // Ignore initial inspect error
+      });
+    return () => {
+      active = false;
+    };
+  }, [status.dataDir]);
+
+  useEffect(() => {
+    if (!activeShop) return;
+    setShopName(activeShop.shop_name ?? "My Etsy Shop");
+    setNiche(activeShop.niche ?? "");
+    setVoice(activeShop.voice?.trim() ? activeShop.voice : DEFAULT_SHOP_RULES.voice);
+    setBannedLanguage(
+      activeShop.banned_language?.trim()
+        ? activeShop.banned_language
+        : DEFAULT_SHOP_RULES.banned_language,
+    );
+    setPolicyFooter(activeShop.policy_footer ?? "");
+    setMarkupMultiplier(
+      activeShop.pricing_markup_multiplier != null
+        ? String(activeShop.pricing_markup_multiplier)
+        : "2.5",
+    );
+    setRounding(normalizePricingRounding(activeShop.pricing_rounding ?? "99"));
+    const nextSlots = parseSceneSlots(activeShop);
+    if (nextSlots.length > 0) setSceneSlots(nextSlots);
+  }, [activeShop]);
+
+  const handleInspectFolder = async (target: string) => {
+    if (!target.trim()) return;
+    setCheckingPath(true);
+    try {
+      const res = await studioApi.inspectStorageFolder(target.trim());
+      setInspection(res.inspection);
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not inspect folder",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setCheckingPath(false);
+    }
+  };
+
+  const handleBrowseFolder = async (field: "data" | "export") => {
+    setPickingField(field);
+    try {
+      const initial = field === "data" ? dataDirInput : exportDirInput;
+      const res = await studioApi.pickFolder(initial || undefined);
+      if (!res.supported) {
+        onToast({
+          tone: "info",
+          title: "Folder picker unavailable",
+          detail: "Type or paste the folder path directly.",
+        });
+        return;
+      }
+      if (!res.cancelled && res.path) {
+        if (field === "data") {
+          setDataDirInput(res.path);
+          void handleInspectFolder(res.path);
+        } else {
+          setExportDirInput(res.path);
+        }
+      }
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Folder picker failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setPickingField(null);
+    }
+  };
+
+  const isSwitchingToExistingDb = Boolean(
+    inspection?.hasStudioDb &&
+      dataDirInput.trim().toLowerCase() !== status.dataDir.trim().toLowerCase(),
+  );
+
+  const handleApplyFolderAndContinue = async () => {
+    setApplyingFolder(true);
+    try {
+      await studioApi.updateStorageConfig({
+        dataDir: dataDirInput.trim() || null,
+        exportDir: exportDirInput.trim() || null,
+        mode: inspection?.hasStudioDb ? "switch" : "copy",
+      });
+      await onStatusRefresh();
+      const nextStatus = await studioApi.getStatus();
+      if (nextStatus.setupCompleted) {
+        onToast({
+          tone: "ok",
+          title: "Loaded existing Studio workspace",
+          detail: nextStatus.dataDir,
+        });
+        navigate("/catalog");
+        return;
+      }
+      onToast({
+        tone: "ok",
+        title: "Working folder saved",
+        detail: "You won't be asked again on future launches.",
+      });
+      setStep(2);
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not save folder",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setApplyingFolder(false);
+    }
+  };
 
   const parsedMultiplier = Number(markupMultiplier);
   const previewPrice = useMemo(
@@ -125,14 +265,30 @@ export function SetupWizardPage({
     setSceneSlots((prev) => prev.map((slot, i) => (i === index ? { ...slot, ...patch } : slot)));
   };
 
-  const handleFinish = async () => {
-    setSaving(true);
+  const completeSetupAndNavigate = async (mode: "finish" | "skip") => {
+    if (mode === "skip") {
+      setSkipping(true);
+    } else {
+      setSaving(true);
+    }
     try {
       const payload = {
         shop_name: shopName.trim() || "My Etsy Shop",
         niche: niche.trim(),
-        voice: voice.trim(),
-        banned_language: bannedLanguage.trim(),
+        voice: voice.trim() || DEFAULT_SHOP_RULES.voice,
+        seo_rules: activeShop?.seo_rules?.trim()
+          ? activeShop.seo_rules
+          : DEFAULT_SHOP_RULES.seo_rules,
+        description_structure: activeShop?.description_structure?.trim()
+          ? activeShop.description_structure
+          : DEFAULT_SHOP_RULES.description_structure,
+        formatting_rules: activeShop?.formatting_rules?.trim()
+          ? activeShop.formatting_rules
+          : DEFAULT_SHOP_RULES.formatting_rules,
+        scene_design_theme: activeShop?.scene_design_theme?.trim()
+          ? activeShop.scene_design_theme
+          : DEFAULT_SHOP_RULES.scene_design_theme,
+        banned_language: bannedLanguage.trim() || DEFAULT_SHOP_RULES.banned_language,
         policy_footer: policyFooter.trim(),
         pricing_markup_multiplier:
           Number.isFinite(parsedMultiplier) && parsedMultiplier > 0 ? parsedMultiplier : null,
@@ -152,7 +308,19 @@ export function SetupWizardPage({
 
       await studioApi.completeSetup(targetShopId);
       await onStatusRefresh();
-      onToast({ tone: "ok", title: "Studio is ready", detail: "Welcome to your local workspace." });
+      if (mode === "skip") {
+        onToast({
+          tone: "info",
+          title: "Setup skipped — using defaults",
+          detail: "You can configure folders, shop rules, and your agent anytime in Shop Setup.",
+        });
+      } else {
+        onToast({
+          tone: "ok",
+          title: "Studio is ready",
+          detail: "Welcome to your local workspace.",
+        });
+      }
       navigate("/catalog");
     } catch (err: unknown) {
       onToast({
@@ -161,11 +329,20 @@ export function SetupWizardPage({
         detail: err instanceof Error ? err.message : "Could not save shop setup.",
       });
     } finally {
-      setSaving(false);
+      if (mode === "skip") {
+        setSkipping(false);
+      } else {
+        setSaving(false);
+      }
     }
   };
 
-  const mcpConfig = buildMcpConfigJson("/path/to/open-etsy-studio", agentTab);
+  const handleFinish = () => completeSetupAndNavigate("finish");
+  const handleSkipSetup = () => completeSetupAndNavigate("skip");
+
+  const repoRoot = status.repoRoot || "/path/to/open-etsy-studio";
+  const mcpConfig = buildMcpConfigJson(repoRoot, agentTab);
+  const bridgeCommand = buildLiveBridgeCommand(repoRoot, status.dataDir);
   const cliCommand = "studio-cli status";
 
   return (
@@ -178,13 +355,24 @@ export function SetupWizardPage({
               Free, local-first, agent-native Etsy workbench — zero API keys, zero cloud bill.
             </p>
           </div>
-          <span className="chip border-line bg-ok-bg text-ok-fg">
-            <span className={`h-2 w-2 rounded-full ${status.agentConnected ? "bg-live" : "bg-muted"}`} />
-            {status.agentConnected ? "Agent Connected" : "Local Studio Ready"}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="chip border-line bg-ok-bg text-ok-fg">
+              <span className={`h-2 w-2 rounded-full ${status.agentConnected ? "bg-live" : "bg-muted"}`} />
+              {status.agentConnected ? "Agent Connected" : "Local Studio Ready"}
+            </span>
+            <button
+              type="button"
+              disabled={saving || skipping || applyingFolder}
+              onClick={() => void handleSkipSetup()}
+              className="btn-secondary min-h-[34px] px-3 text-xs"
+            >
+              {skipping && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
+              <span>Skip setup</span>
+            </button>
+          </div>
         </header>
 
-        <nav aria-label="Setup steps" className="grid grid-cols-5 gap-2">
+        <nav aria-label="Setup steps" className="grid grid-cols-6 gap-2">
           {STEPS.map((item) => {
             const Icon = item.icon;
             const active = step === item.id;
@@ -214,7 +402,133 @@ export function SetupWizardPage({
           {step === 1 && (
             <div className="space-y-4">
               <div>
-                <p className="mono-head">Step 1 of 5</p>
+                <p className="mono-head">Step 1 of 6</p>
+                <h1 className="mt-1 font-display text-2xl font-bold text-ink">
+                  Choose Your Working Folder
+                </h1>
+                <p className="mt-1 text-sm text-muted">
+                  Pick where Open Etsy Studio stores your database, raw supplier photos, contact
+                  sheets, and clean scenes. Saved once so you won&apos;t be asked again.
+                </p>
+              </div>
+
+              <div className="space-y-2.5 rounded-control border border-hair bg-bg p-4">
+                <label htmlFor="setup-data-dir" className="label">
+                  Data &amp; Working Folder
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    id="setup-data-dir"
+                    value={dataDirInput}
+                    onChange={(e) => setDataDirInput(e.target.value)}
+                    placeholder="e.g. D:\EtsyStudio"
+                    className="input min-h-[40px] flex-1 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={pickingField !== null}
+                    onClick={() => void handleBrowseFolder("data")}
+                    className="btn-secondary min-h-[40px] text-xs"
+                  >
+                    {pickingField === "data" ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <FolderOpen size={14} />
+                    )}
+                    <span>Browse…</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={checkingPath}
+                    onClick={() => void handleInspectFolder(dataDirInput)}
+                    className="btn-secondary min-h-[40px] text-xs"
+                  >
+                    {checkingPath ? "Checking…" : "Check"}
+                  </button>
+                </div>
+
+                {inspection && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 font-mono text-[11px]">
+                    <span
+                      className={`chip border-line ${
+                        inspection.writable
+                          ? "bg-ok-bg text-ok-fg"
+                          : "bg-danger-bg text-danger-fg"
+                      }`}
+                    >
+                      {inspection.writable ? "Writable" : "Not writable"}
+                    </span>
+                    <span
+                      className={`chip border-line ${
+                        inspection.hasStudioDb
+                          ? "bg-ok-bg text-ok-fg"
+                          : "bg-card text-muted"
+                      }`}
+                    >
+                      {inspection.hasStudioDb
+                        ? "Existing Studio database found"
+                        : "New / empty folder"}
+                    </span>
+                    {inspection.hasAssetsDir && (
+                      <span className="chip border-hair bg-card text-muted">
+                        {inspection.assetFileCount} asset file(s)
+                      </span>
+                    )}
+                    {inspection.error && (
+                      <span className="font-semibold text-danger-fg">{inspection.error}</span>
+                    )}
+                  </div>
+                )}
+
+                {isSwitchingToExistingDb && (
+                  <p className="rounded-control border border-line bg-ok-bg px-3 py-2 text-xs font-semibold text-ok-fg">
+                    This folder already has a Studio database. Clicking &quot;Open Existing Studio →&quot; will load your saved shops and skip setup.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2.5 rounded-control border border-hair bg-bg p-4">
+                <label htmlFor="setup-export-dir" className="label">
+                  Direct Export Folder (Optional)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    id="setup-export-dir"
+                    value={exportDirInput}
+                    onChange={(e) => setExportDirInput(e.target.value)}
+                    placeholder="Leave blank to download listing packs as browser ZIPs"
+                    className="input min-h-[40px] flex-1 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={pickingField !== null}
+                    onClick={() => void handleBrowseFolder("export")}
+                    className="btn-secondary min-h-[40px] text-xs"
+                  >
+                    {pickingField === "export" ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <FolderOpen size={14} />
+                    )}
+                    <span>Browse…</span>
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-xs text-muted">
+                Saved to{" "}
+                <code className="rounded bg-bg-2 px-1.5 py-0.5 font-mono text-[11px] text-ink">
+                  {status.configPath || "~/.open-etsy-studio/config.json"}
+                </code>{" "}
+                and shared automatically across the Server, Bridge, CLI, and MCP.
+              </p>
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="space-y-4">
+              <div>
+                <p className="mono-head">Step 2 of 6</p>
                 <h1 className="mt-1 font-display text-2xl font-bold text-ink">
                   Shop Identity & Brand Voice
                 </h1>
@@ -292,10 +606,10 @@ export function SetupWizardPage({
             </div>
           )}
 
-          {step === 2 && (
+          {step === 3 && (
             <div className="space-y-4">
               <div>
-                <p className="mono-head">Step 2 of 5</p>
+                <p className="mono-head">Step 3 of 6</p>
                 <h1 className="mt-1 font-display text-2xl font-bold text-ink">
                   Pricing Markup & Rounding
                 </h1>
@@ -356,11 +670,11 @@ export function SetupWizardPage({
             </div>
           )}
 
-          {step === 3 && (
+          {step === 4 && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <p className="mono-head">Step 3 of 5</p>
+                  <p className="mono-head">Step 4 of 6</p>
                   <h1 className="mt-1 font-display text-2xl font-bold text-ink">
                     Scene Blueprint & Photo Slots
                   </h1>
@@ -425,11 +739,11 @@ export function SetupWizardPage({
             </div>
           )}
 
-          {step === 4 && (
+          {step === 5 && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <p className="mono-head">Step 4 of 5</p>
+                  <p className="mono-head">Step 5 of 6</p>
                   <h1 className="mt-1 font-display text-2xl font-bold text-ink">
                     Connect Your AI Agent
                   </h1>
@@ -471,17 +785,11 @@ export function SetupWizardPage({
                 </p>
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-hair bg-card px-2.5 py-2">
                   <code className="overflow-x-auto font-mono text-[11px] font-semibold text-ink">
-                    node /path/to/open-etsy-studio/packages/mcp/dist/cli.js wait --agent
-                    &quot;Antigravity&quot; --capabilities vision,image_gen
+                    {bridgeCommand}
                   </code>
                   <button
                     type="button"
-                    onClick={() =>
-                      void handleCopy(
-                        "bridge",
-                        'node /path/to/open-etsy-studio/packages/mcp/dist/cli.js wait --agent "Antigravity" --capabilities vision,image_gen',
-                      )
-                    }
+                    onClick={() => void handleCopy("bridge", bridgeCommand)}
                     className="cursor-pointer whitespace-nowrap font-bold text-accent-text hover:underline"
                   >
                     {copiedKey === "bridge" ? "Copied" : "Copy bridge"}
@@ -543,10 +851,10 @@ export function SetupWizardPage({
             </div>
           )}
 
-          {step === 5 && (
+          {step === 6 && (
             <div className="space-y-4">
               <div>
-                <p className="mono-head">Step 5 of 5 · Optional</p>
+                <p className="mono-head">Step 6 of 6 · Optional</p>
                 <h1 className="mt-1 font-display text-2xl font-bold text-ink">
                   Chrome Extension Clipper
                 </h1>
@@ -584,7 +892,7 @@ export function SetupWizardPage({
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hair pt-4">
             <button
               type="button"
-              disabled={step === 1 || saving}
+              disabled={step === 1 || saving || skipping || applyingFolder}
               onClick={() => setStep((s) => Math.max(1, s - 1))}
               className="btn-secondary min-h-[40px] text-xs"
             >
@@ -593,10 +901,36 @@ export function SetupWizardPage({
             </button>
 
             <div className="flex items-center gap-2">
-              {step < 5 ? (
+              {step < 6 && (
                 <button
                   type="button"
-                  onClick={() => setStep((s) => Math.min(5, s + 1))}
+                  disabled={saving || skipping || applyingFolder}
+                  onClick={() => void handleSkipSetup()}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-control px-3 text-xs font-semibold text-muted transition hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {skipping && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
+                  <span>Skip for now</span>
+                </button>
+              )}
+              {step === 1 ? (
+                <button
+                  type="button"
+                  disabled={applyingFolder || skipping || !dataDirInput.trim()}
+                  onClick={() => void handleApplyFolderAndContinue()}
+                  className="btn-primary min-h-[40px] text-xs"
+                >
+                  {applyingFolder && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+                  <span>
+                    {isSwitchingToExistingDb
+                      ? "Open Existing Studio →"
+                      : "Save Folder & Next →"}
+                  </span>
+                </button>
+              ) : step < 6 ? (
+                <button
+                  type="button"
+                  disabled={skipping}
+                  onClick={() => setStep((s) => Math.min(6, s + 1))}
                   className="btn-primary min-h-[40px] text-xs"
                 >
                   <span>Next</span>
@@ -605,7 +939,7 @@ export function SetupWizardPage({
               ) : (
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || skipping}
                   onClick={() => void handleFinish()}
                   className="btn-primary min-h-[42px] px-5 text-sm"
                 >

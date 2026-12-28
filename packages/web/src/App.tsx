@@ -11,6 +11,7 @@ import { CatalogPage } from "./pages/CatalogPage";
 import { HarvestPage } from "./pages/HarvestPage";
 import { ScrubberPage } from "./pages/ScrubberPage";
 import { SetupWizardPage } from "./pages/SetupWizardPage";
+import { SheetsPage } from "./pages/SheetsPage";
 import { ShopRulesPage } from "./pages/ShopRulesPage";
 import { StudioPage } from "./pages/StudioPage";
 
@@ -142,6 +143,7 @@ function StudioRouter() {
               <CatalogPage
                 shops={status.shops}
                 activeShop={activeShop}
+                exportDir={status.exportDir ?? null}
                 agentListening={agentListening}
                 refreshToken={refreshToken}
                 onOpenQueue={() => setQueueOpen(true)}
@@ -155,6 +157,7 @@ function StudioRouter() {
               <StudioPage
                 shops={status.shops}
                 activeShop={activeShop}
+                exportDir={status.exportDir ?? null}
                 agentListening={agentListening}
                 agentName={agentName}
                 refreshToken={refreshToken}
@@ -168,9 +171,22 @@ function StudioRouter() {
               <StudioPage
                 shops={status.shops}
                 activeShop={activeShop}
+                exportDir={status.exportDir ?? null}
                 agentListening={agentListening}
                 agentName={agentName}
                 refreshToken={refreshToken}
+                onToast={showToast}
+              />
+            }
+          />
+          <Route
+            path="/sheets"
+            element={
+              <SheetsPage
+                activeShop={activeShop}
+                exportDir={status.exportDir ?? null}
+                refreshToken={refreshToken}
+                onStatusRefresh={refreshStatus}
                 onToast={showToast}
               />
             }
@@ -182,6 +198,7 @@ function StudioRouter() {
               <ShopRulesPage
                 shops={status.shops}
                 activeShop={activeShop}
+                agentListening={agentListening}
                 onSelectShop={handleSelectShop}
                 onStatusRefresh={refreshStatus}
                 onToast={showToast}
@@ -190,7 +207,13 @@ function StudioRouter() {
           />
           <Route
             path="/agent"
-            element={<AgentConnectPage status={status} onToast={showToast} />}
+            element={
+              <AgentConnectPage
+                status={status}
+                onStatusRefresh={refreshStatus}
+                onToast={showToast}
+              />
+            }
           />
           <Route path="*" element={<Navigate to="/catalog" replace />} />
         </Routes>

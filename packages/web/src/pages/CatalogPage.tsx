@@ -6,12 +6,14 @@ import {
   CheckSquare,
   Copy,
   Download,
+  FolderOutput,
   ListChecks,
   Loader2,
   Minus,
   RotateCcw,
   Search,
   Trash2,
+  Upload,
 } from "lucide-react";
 import {
   buildListingExportZip,
@@ -30,30 +32,39 @@ import type {
   ShopRecord,
 } from "../lib/types";
 import { triggerBlobDownload } from "../lib/upload";
+import { BatchSceneUploadModal } from "../components/BatchSceneUploadModal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CopyToShopModal } from "../components/CopyToShopModal";
 import { ProductCard } from "../components/ProductCard";
+import { ScrapedDetailsModal } from "../components/ScrapedDetailsModal";
 
 export interface CatalogPageProps {
   shops: ShopRecord[];
   activeShop: ShopRecord | null;
+  exportDir?: string | null;
   agentListening?: boolean;
   refreshToken: number;
   onOpenQueue: () => void;
   onToast: (toast: { tone: "ok" | "info" | "error" | "progress"; title: string; detail?: string; progressPercent?: number }) => void;
 }
 
-const FILTER_OPTIONS: Array<{ key: ProductFilterStatus; label: string; countKey: keyof ProductCounts }> = [
+const FILTER_OPTIONS: Array<{
+  key: ProductFilterStatus;
+  label: string;
+  countKey?: keyof ProductCounts;
+}> = [
   { key: "all", label: "All", countKey: "all" },
   { key: "draft", label: "Draft", countKey: "draft" },
   { key: "approved", label: "Approved", countKey: "approved" },
   { key: "published", label: "Listed", countKey: "published" },
+  { key: "needs_flow", label: "Needs Flow" },
   { key: "trashed", label: "Trash", countKey: "trashed" },
 ];
 
 export function CatalogPage({
   shops,
   activeShop,
+  exportDir = null,
   agentListening = false,
   refreshToken,
   onOpenQueue,
@@ -73,6 +84,9 @@ export function CatalogPage({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [queueKind, setQueueKind] = useState<AgentTaskKind>("copywriting.create");
   const [exporting, setExporting] = useState(false);
+  const [savingDisk, setSavingDisk] = useState(false);
+  const [batchUploadOpen, setBatchUploadOpen] = useState(false);
+  const [detailsProductId, setDetailsProductId] = useState<string | null>(null);
   const [copyModalOpen, setCopyModalOpen] = useState(false);
   const [copyPending, setCopyPending] = useState(false);
   const [confirmState, setConfirmState] = useState<{
@@ -115,12 +129,28 @@ export function CatalogPage({
     setSelectedIds((prev) => prev.filter((id) => products.some((p) => p.id === id)));
   }, [products]);
 
+  const needsFlowCount = useMemo(
+    () =>
+      products.filter((p) => !p.trashed_at && Boolean(p.hasPromptPack) && (p.sceneCount ?? 0) === 0)
+        .length,
+    [products],
+  );
+
+  const visibleProducts = useMemo(() => {
+    if (statusFilter === "needs_flow") {
+      return products.filter(
+        (p) => !p.trashed_at && Boolean(p.hasPromptPack) && (p.sceneCount ?? 0) === 0,
+      );
+    }
+    return products;
+  }, [products, statusFilter]);
+
   const selectedProducts = useMemo(
-    () => products.filter((p) => selectedIds.includes(p.id)),
-    [products, selectedIds],
+    () => visibleProducts.filter((p) => selectedIds.includes(p.id)),
+    [visibleProducts, selectedIds],
   );
   const selectedCount = selectedProducts.length;
-  const allSelected = products.length > 0 && selectedCount === products.length;
+  const allSelected = visibleProducts.length > 0 && selectedCount === visibleProducts.length;
   const partiallySelected = selectedCount > 0 && !allSelected;
   const hasBuiltRecords = useMemo(
     () =>
@@ -138,7 +168,7 @@ export function CatalogPage({
     if (allSelected) {
       setSelectedIds([]);
     } else {
-      setSelectedIds(products.map((p) => p.id));
+      setSelectedIds(visibleProducts.map((p) => p.id));
     }
   };
 
@@ -185,6 +215,63 @@ export function CatalogPage({
         title: "Could not update price",
         detail: err instanceof Error ? err.message : undefined,
       });
+    }
+  };
+
+  const handleSaveCost = async (product: ProductListItem, cost: string | null) => {
+    try {
+      await studioApi.updateProduct(product.id, { quotation_price: cost });
+      setProducts((prev) =>
+        prev.map((p) => (p.id === product.id ? { ...p, quotation_price: cost } : p)),
+      );
+      onToast({ tone: "ok", title: "Supplier cost updated" });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not update cost",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    }
+  };
+
+  const handleBulkApprove = async () => {
+    if (selectedIds.length === 0) return;
+    try {
+      const res = await studioApi.bulkApproveDrafts(selectedIds);
+      onToast({
+        tone: "ok",
+        title: `Approved ${res.approvedIds.length} draft(s)`,
+        detail: res.skippedIds.length > 0 ? `${res.skippedIds.length} skipped (no draft).` : undefined,
+      });
+      setSelectedIds([]);
+      await loadProducts();
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Bulk approve failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    }
+  };
+
+  const handleSaveToDisk = async () => {
+    if (selectedIds.length === 0) return;
+    setSavingDisk(true);
+    try {
+      const res = await studioApi.saveExportToDisk({ productIds: selectedIds, format: "both" });
+      onToast({
+        tone: "ok",
+        title: `Saved ${res.productCount} listing(s) to PC folder`,
+        detail: res.savedPath,
+      });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Save to disk failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setSavingDisk(false);
     }
   };
 
@@ -355,6 +442,14 @@ export function CatalogPage({
           <h1 className="font-display text-2xl font-bold text-ink">My Products</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBatchUploadOpen(true)}
+            className="btn-secondary min-h-[38px] text-xs"
+          >
+            <Upload size={14} aria-hidden="true" />
+            <span>Batch Upload Scenes</span>
+          </button>
           <button type="button" onClick={onOpenQueue} className="btn-secondary min-h-[38px] text-xs">
             <ListChecks size={14} aria-hidden="true" />
             <span>Queue</span>
@@ -381,7 +476,7 @@ export function CatalogPage({
                     : "border-hair bg-card text-muted hover:border-line hover:text-ink"
                 }`}
               >
-                {opt.label} ({counts[opt.countKey] ?? 0})
+                {opt.label} ({opt.countKey ? counts[opt.countKey] ?? 0 : needsFlowCount})
               </button>
             );
           })}
@@ -447,18 +542,24 @@ export function CatalogPage({
           <Loader2 size={16} className="animate-spin" aria-hidden="true" />
           <span>Loading products…</span>
         </div>
-      ) : products.length === 0 ? (
+      ) : visibleProducts.length === 0 ? (
         <div className="card space-y-3 p-10 text-center">
           <CheckSquare size={26} className="mx-auto text-muted" aria-hidden="true" />
           <h2 className="font-display text-lg font-bold text-ink">
-            {statusFilter === "trashed" ? "Trash is empty" : "No products here yet"}
+            {statusFilter === "trashed"
+              ? "Trash is empty"
+              : statusFilter === "needs_flow"
+                ? "No listings waiting for Flow images"
+                : "No products here yet"}
           </h2>
           <p className="text-sm text-muted">
             {statusFilter === "trashed"
               ? "Trashed items appear here before you delete them permanently."
-              : "Drop supplier photos in Add Products or clip straight from the Chrome extension."}
+              : statusFilter === "needs_flow"
+                ? "Products with a saved prompt pack and 0 scenes appear here."
+                : "Drop supplier photos in Add Products or clip straight from the Chrome extension."}
           </p>
-          {statusFilter !== "trashed" && (
+          {statusFilter !== "trashed" && statusFilter !== "needs_flow" && (
             <div>
               <Link to="/harvest" className="btn-primary text-xs">
                 Add your first product
@@ -468,7 +569,7 @@ export function CatalogPage({
         </div>
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
-          {products.map((product) => (
+          {visibleProducts.map((product) => (
             <ProductCard
               key={product.id}
               product={product}
@@ -477,6 +578,8 @@ export function CatalogPage({
               onToggleSelect={toggleSelect}
               onToggleListed={(p, listed) => void handleToggleListed(p, listed)}
               onSaveCustomPrice={handleSaveCustomPrice}
+              onSaveCost={handleSaveCost}
+              onViewDetails={(p) => setDetailsProductId(p.id)}
               onTrash={(p) => void handleTrashBulk([p.id], true)}
               onRestore={(p) => void handleTrashBulk([p.id], false)}
               onDeleteForever={(p) => setConfirmState({ mode: "delete-forever", productIds: [p.id] })}
@@ -550,6 +653,24 @@ export function CatalogPage({
                 {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
                 <span>Export (.zip)</span>
               </button>
+              {exportDir && (
+                <button
+                  type="button"
+                  disabled={savingDisk}
+                  onClick={() => void handleSaveToDisk()}
+                  className="btn-secondary min-h-[34px] px-2.5 text-xs"
+                >
+                  {savingDisk ? <Loader2 size={13} className="animate-spin" /> : <FolderOutput size={13} />}
+                  <span>Save to Disk</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleBulkApprove()}
+                className="btn-secondary min-h-[34px] px-2.5 text-xs"
+              >
+                Approve Drafts
+              </button>
               <button
                 type="button"
                 onClick={() => void handleListedBulk(selectedIds, true)}
@@ -583,6 +704,20 @@ export function CatalogPage({
           )}
         </div>
       )}
+
+      <BatchSceneUploadModal
+        open={batchUploadOpen}
+        products={products}
+        onClose={() => setBatchUploadOpen(false)}
+        onUploaded={loadProducts}
+        onToast={onToast}
+      />
+
+      <ScrapedDetailsModal
+        open={detailsProductId !== null}
+        productId={detailsProductId}
+        onClose={() => setDetailsProductId(null)}
+      />
 
       <CopyToShopModal
         open={copyModalOpen}

@@ -7,22 +7,30 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   FileSpreadsheet,
+  FolderOutput,
   Image as ImageIcon,
   Layers,
   Loader2,
   Maximize2,
   Minimize2,
+  PanelLeft,
   Pin,
+  RotateCcw,
   Ruler,
   Save,
   Sparkles,
   Trash2,
+  Wand2,
   X,
+  ZoomIn,
 } from "lucide-react";
 import {
+  buildFlowAgentBrief,
   buildListingExportZip,
   evaluateListingQuality,
   formatItemNumber,
@@ -55,11 +63,13 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CopyToShopModal } from "../components/CopyToShopModal";
 import { GalleryOrderStrip } from "../components/GalleryOrderStrip";
 import { ImageLightbox } from "../components/ImageLightbox";
+import { ListingRailDrawer } from "../components/ListingRailDrawer";
 import { ScrubberDropzone } from "../components/ScrubberDropzone";
 
 export interface StudioPageProps {
   shops: ShopRecord[];
   activeShop: ShopRecord | null;
+  exportDir?: string | null;
   agentListening?: boolean;
   agentName?: string | null;
   refreshToken: number;
@@ -76,6 +86,7 @@ type InspectorTab = "copy" | "scenes" | "supplier" | "details";
 export function StudioPage({
   shops,
   activeShop,
+  exportDir = null,
   agentListening = false,
   agentName = null,
   refreshToken,
@@ -98,6 +109,15 @@ export function StudioPage({
   const [savingDraft, setSavingDraft] = useState(false);
   const [approvingDraft, setApprovingDraft] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [savingDisk, setSavingDisk] = useState(false);
+  const [railOpen, setRailOpen] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [tweakField, setTweakField] = useState<"title" | "category" | "description" | "tags" | null>(
+    null,
+  );
+  const [tweakInstruction, setTweakInstruction] = useState("");
+  const [promptViewMode, setPromptViewMode] = useState<"flow" | "separate">("flow");
 
   const [sceneVariants, setSceneVariants] = useState<SceneVariantRecord[]>([]);
   const [activeHeroId, setActiveHeroId] = useState<string | null>(null);
@@ -249,9 +269,18 @@ export function StudioPage({
         category: draftCategory,
         evidenceCount: images.length,
         policyFooter: activeShop?.policy_footer,
-        requirePolicyFooter: Boolean(activeShop?.policy_footer?.trim()),
+        requirePolicyFooter:
+          Boolean(activeShop?.require_policy_footer) && Boolean(activeShop?.policy_footer?.trim()),
       }),
-    [draftTitle, draftDescription, parsedTags, draftCategory, images.length, activeShop?.policy_footer],
+    [
+      draftTitle,
+      draftDescription,
+      parsedTags,
+      draftCategory,
+      images.length,
+      activeShop?.policy_footer,
+      activeShop?.require_policy_footer,
+    ],
   );
 
   const galleryPhotos = useMemo(() => orderGalleryPhotos(sceneVariants), [sceneVariants]);
@@ -384,13 +413,17 @@ export function StudioPage({
     }
   };
 
-  const handleQueueTask = async (kind: "copywriting.create" | "scene.generate" | "scene.prompts") => {
+  const handleQueueTask = async (
+    kind: "copywriting.create" | "copywriting.tweak" | "scene.generate" | "scene.prompts",
+    payload?: Record<string, unknown>,
+  ) => {
     if (!product || !activeShop) return;
     try {
       await studioApi.enqueueTasks({
         shopId: activeShop.id,
         productIds: [product.id],
         kind,
+        payload,
       });
       onToast({
         tone: "ok",
@@ -407,6 +440,73 @@ export function StudioPage({
         title: "Queue failed",
         detail: err instanceof Error ? err.message : undefined,
       });
+    }
+  };
+
+  const handleTriggerTweak = async (field: "title" | "category" | "description" | "tags") => {
+    if (!tweakInstruction.trim()) {
+      onToast({ tone: "error", title: "Enter an instruction for this tweak" });
+      return;
+    }
+    await handleQueueTask("copywriting.tweak", {
+      targetField: field,
+      instruction: tweakInstruction.trim(),
+      parentDraftId: selectedDraft?.id ?? null,
+    });
+    setTweakField(null);
+    setTweakInstruction("");
+  };
+
+  const handleCopyField = async (label: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast({ tone: "ok", title: `${label} copied` });
+    } catch {
+      onToast({ tone: "error", title: "Clipboard blocked" });
+    }
+  };
+
+  const handleSaveToDisk = async () => {
+    if (!product) return;
+    setSavingDisk(true);
+    try {
+      const res = await studioApi.saveExportToDisk({ productIds: [product.id], format: "both" });
+      onToast({
+        tone: "ok",
+        title: "Saved listing pack to PC folder",
+        detail: res.savedPath,
+      });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Save to disk failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setSavingDisk(false);
+    }
+  };
+
+  const handleResetProduct = async () => {
+    if (!product || !activeShop) return;
+    setResetting(true);
+    try {
+      await studioApi.resetBuilt(activeShop.id, [product.id]);
+      setResetOpen(false);
+      await loadDetail(product.id);
+      onToast({
+        tone: "ok",
+        title: "Reset built drafts & scenes",
+        detail: "Raw supplier photos stayed safe.",
+      });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Reset failed",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -695,11 +795,26 @@ export function StudioPage({
             <>
               <div className="overflow-hidden rounded-card border-2 border-line bg-card shadow-hard-md">
                 <div className="relative flex aspect-[4/3] items-center justify-center bg-bg-2">
-                  <img
-                    src={resolveAssetUrl(activeHeroScene)}
-                    alt="Active listing scene preview"
-                    className="h-full w-full object-contain"
-                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightbox({
+                        src: resolveAssetUrl(activeHeroScene),
+                        caption: activeHeroScene.preset_key || "Active listing scene",
+                      })
+                    }
+                    className="group relative h-full w-full cursor-zoom-in"
+                    aria-label="Zoom active scene"
+                  >
+                    <img
+                      src={resolveAssetUrl(activeHeroScene)}
+                      alt="Active listing scene preview"
+                      className="h-full w-full object-contain"
+                    />
+                    <span className="absolute bottom-3 left-3 inline-flex items-center gap-1 rounded-full border border-line bg-card/90 px-2 py-1 text-[10px] font-bold text-ink opacity-0 shadow-hard-xs transition group-hover:opacity-100">
+                      <ZoomIn size={11} /> Zoom
+                    </span>
+                  </button>
                   <div className="absolute right-3 top-3 flex items-center gap-1.5">
                     <button
                       type="button"
@@ -833,7 +948,7 @@ export function StudioPage({
         </div>
 
         {/* Right pane: 4-tab Inspector */}
-        <div className="flex min-w-0 flex-col gap-3 lg:col-span-5">
+        <div className="flex min-w-0 flex-col gap-3 pb-16 lg:col-span-5">
           <div
             role="group"
             aria-label="Listing inspector tabs"
@@ -924,17 +1039,36 @@ export function StudioPage({
               </div>
 
               <div>
-                <div className="mb-1 flex items-center justify-between">
+                <div className="mb-1 flex items-center justify-between gap-2">
                   <label htmlFor="studio-title" className="text-xs font-bold text-ink">
                     Etsy Title
                   </label>
-                  <span
-                    className={`font-mono text-[10px] ${
-                      draftTitle.length > 140 ? "font-bold text-danger-fg" : "text-muted"
-                    }`}
-                  >
-                    {draftTitle.length}/140
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-mono text-[10px] ${
+                        draftTitle.length > 140 ? "font-bold text-danger-fg" : "text-muted"
+                      }`}
+                    >
+                      {draftTitle.length}/140
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyField("Title", draftTitle)}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-hair bg-bg-2 px-1.5 py-0.5 text-[10px] font-bold text-ink hover:border-line"
+                    >
+                      <Copy size={10} /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTweakField((cur) => (cur === "title" ? null : "title"));
+                        setTweakInstruction("");
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-hair bg-bg-2 px-1.5 py-0.5 text-[10px] font-bold text-ink hover:border-line"
+                    >
+                      <Wand2 size={10} /> Tweak
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   id="studio-title"
@@ -943,12 +1077,50 @@ export function StudioPage({
                   onChange={(e) => setDraftTitle(e.target.value)}
                   className="input min-h-[60px] py-2 text-xs font-semibold"
                 />
+                {tweakField === "title" && (
+                  <div className="mt-1.5 flex gap-1.5">
+                    <input
+                      value={tweakInstruction}
+                      onChange={(e) => setTweakInstruction(e.target.value)}
+                      placeholder="e.g. Front-load gift keyword, shorten to 120 chars"
+                      className="input min-h-[32px] flex-1 text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleTriggerTweak("title")}
+                      className="btn-primary min-h-[32px] px-2.5 text-[11px]"
+                    >
+                      Send
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
-                <label htmlFor="studio-category" className="label">
-                  Category (3+ levels recommended)
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label htmlFor="studio-category" className="text-xs font-bold text-ink">
+                    Category (3+ levels recommended)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyField("Category", draftCategory)}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-hair bg-bg-2 px-1.5 py-0.5 text-[10px] font-bold text-ink hover:border-line"
+                    >
+                      <Copy size={10} /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTweakField((cur) => (cur === "category" ? null : "category"));
+                        setTweakInstruction("");
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-hair bg-bg-2 px-1.5 py-0.5 text-[10px] font-bold text-ink hover:border-line"
+                    >
+                      <Wand2 size={10} /> Tweak
+                    </button>
+                  </div>
+                </div>
                 <input
                   id="studio-category"
                   value={draftCategory}
@@ -956,12 +1128,50 @@ export function StudioPage({
                   placeholder="Home & Living > Lighting > Table Lamps"
                   className="input min-h-[36px] text-xs"
                 />
+                {tweakField === "category" && (
+                  <div className="mt-1.5 flex gap-1.5">
+                    <input
+                      value={tweakInstruction}
+                      onChange={(e) => setTweakInstruction(e.target.value)}
+                      placeholder="e.g. Find a more specific Etsy taxonomy path"
+                      className="input min-h-[32px] flex-1 text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleTriggerTweak("category")}
+                      className="btn-primary min-h-[32px] px-2.5 text-[11px]"
+                    >
+                      Send
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
-                <label htmlFor="studio-description" className="label">
-                  Description
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label htmlFor="studio-description" className="text-xs font-bold text-ink">
+                    Description
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyField("Description", draftDescription)}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-hair bg-bg-2 px-1.5 py-0.5 text-[10px] font-bold text-ink hover:border-line"
+                    >
+                      <Copy size={10} /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTweakField((cur) => (cur === "description" ? null : "description"));
+                        setTweakInstruction("");
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-hair bg-bg-2 px-1.5 py-0.5 text-[10px] font-bold text-ink hover:border-line"
+                    >
+                      <Wand2 size={10} /> Tweak
+                    </button>
+                  </div>
+                </div>
                 <textarea
                   id="studio-description"
                   rows={7}
@@ -969,14 +1179,50 @@ export function StudioPage({
                   onChange={(e) => setDraftDescription(e.target.value)}
                   className="input min-h-[150px] py-2 text-xs leading-relaxed"
                 />
+                {tweakField === "description" && (
+                  <div className="mt-1.5 flex gap-1.5">
+                    <input
+                      value={tweakInstruction}
+                      onChange={(e) => setTweakInstruction(e.target.value)}
+                      placeholder="e.g. Shorter bullets, warmer tone, add care note"
+                      className="input min-h-[32px] flex-1 text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleTriggerTweak("description")}
+                      className="btn-primary min-h-[32px] px-2.5 text-[11px]"
+                    >
+                      Send
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
-                <div className="mb-1 flex items-center justify-between">
+                <div className="mb-1 flex items-center justify-between gap-2">
                   <label htmlFor="studio-tags" className="text-xs font-bold text-ink">
                     Tags (comma-separated, max 13 × 20 chars)
                   </label>
-                  <span className="font-mono text-[10px] text-muted">{parsedTags.length}/13</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[10px] text-muted">{parsedTags.length}/13</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyField("Tags", parsedTags.join(", "))}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-hair bg-bg-2 px-1.5 py-0.5 text-[10px] font-bold text-ink hover:border-line"
+                    >
+                      <Copy size={10} /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTweakField((cur) => (cur === "tags" ? null : "tags"));
+                        setTweakInstruction("");
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-hair bg-bg-2 px-1.5 py-0.5 text-[10px] font-bold text-ink hover:border-line"
+                    >
+                      <Wand2 size={10} /> Tweak
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   id="studio-tags"
@@ -985,6 +1231,23 @@ export function StudioPage({
                   onChange={(e) => setDraftTagsText(e.target.value)}
                   className="input min-h-[58px] py-2 font-mono text-xs"
                 />
+                {tweakField === "tags" && (
+                  <div className="mt-1.5 flex gap-1.5">
+                    <input
+                      value={tweakInstruction}
+                      onChange={(e) => setTweakInstruction(e.target.value)}
+                      placeholder="e.g. Replace broad tags with long-tail gift buyer terms"
+                      className="input min-h-[32px] flex-1 text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleTriggerTweak("tags")}
+                      className="btn-primary min-h-[32px] px-2.5 text-[11px]"
+                    >
+                      Send
+                    </button>
+                  </div>
+                )}
                 {parsedTags.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
                     {parsedTags.map((tag, i) => (
@@ -1039,46 +1302,80 @@ export function StudioPage({
                 </ul>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={savingDraft}
-                  onClick={() => void handleSaveDraft()}
-                  className="btn-secondary min-h-[36px] flex-1 text-xs"
-                >
-                  {savingDraft ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
-                  <span>Save Draft</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={approvingDraft}
-                  onClick={() => void handleApproveDraft()}
-                  className="btn-primary min-h-[36px] flex-1 text-xs"
-                >
-                  {approvingDraft ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : (
-                    <CheckCircle2 size={13} />
-                  )}
-                  <span>Approve</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={exporting}
-                  onClick={() => void handleExportZip()}
-                  className="btn-secondary min-h-[36px] text-xs"
-                >
-                  {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-                  <span>Pack (.zip)</span>
-                </button>
-              </div>
+              {Array.isArray(selectedDraft?.evidence) && selectedDraft.evidence.length > 0 && (
+                <details className="rounded-control border border-hair bg-bg px-3 py-2 text-xs">
+                  <summary className="cursor-pointer font-bold text-ink">
+                    Evidence Ledger ({selectedDraft.evidence.length} grounded facts)
+                  </summary>
+                  <ul className="mt-2 space-y-1.5">
+                    {selectedDraft.evidence.map((ev, i) => (
+                      <li key={ev.id || i} className="rounded border border-hair bg-card p-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-bg-2 px-1.5 font-mono text-[9px] font-bold uppercase text-muted">
+                            {ev.kind}
+                          </span>
+                          <span className="font-bold text-ink">{ev.field}</span>
+                        </div>
+                        {ev.excerpt && <p className="mt-0.5 text-[11px] text-muted">{ev.excerpt}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
             </section>
+          )}
+
+          {activeTab === "copy" && (
+            <div className="sticky bottom-4 z-30 flex flex-wrap items-center gap-2 rounded-card border-2 border-line bg-card/95 p-3 shadow-hard-lg backdrop-blur-sm">
+              <button
+                type="button"
+                disabled={savingDraft}
+                onClick={() => void handleSaveDraft()}
+                className="btn-secondary min-h-[38px] flex-1 text-xs"
+              >
+                {savingDraft ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+                <span>Save Draft</span>
+              </button>
+              <button
+                type="button"
+                disabled={approvingDraft}
+                onClick={() => void handleApproveDraft()}
+                className="btn-primary min-h-[38px] flex-1 text-xs"
+              >
+                {approvingDraft ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <CheckCircle2 size={13} />
+                )}
+                <span>Approve</span>
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => void handleExportZip()}
+                className="btn-secondary min-h-[38px] text-xs"
+              >
+                {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                <span>Pack (.zip)</span>
+              </button>
+              {exportDir && (
+                <button
+                  type="button"
+                  disabled={savingDisk}
+                  onClick={() => void handleSaveToDisk()}
+                  className="btn-secondary min-h-[38px] text-xs"
+                >
+                  {savingDisk ? <Loader2 size={13} className="animate-spin" /> : <FolderOutput size={13} />}
+                  <span>Disk</span>
+                </button>
+              )}
+            </div>
           )}
 
           {activeTab === "scenes" && (
             <section aria-label="Scenes and prompts" className="card space-y-4 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-sm font-bold text-ink">Scenes & $0 I2I Prompts</h2>
+                <h2 className="font-display text-sm font-bold text-ink">Scenes &amp; $0 I2I Prompts</h2>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -1090,13 +1387,40 @@ export function StudioPage({
                   </button>
                   <button
                     type="button"
+                    onClick={() => void handleQueueTask("scene.prompts")}
+                    className="btn-secondary min-h-[30px] px-2.5 text-[11px]"
+                  >
+                    <Bot size={12} aria-hidden="true" />
+                    <span>Prompts ($0)</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void handleCopyPrompt("scenes")}
                     className="btn-secondary min-h-[30px] px-2.5 text-[11px]"
                   >
                     <Copy size={12} aria-hidden="true" />
-                    <span>Prompt</span>
+                    <span>Brief</span>
                   </button>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <a
+                  href={`/api/products/${encodeURIComponent(product.id)}/flow-bundle`}
+                  className="btn-secondary min-h-[34px] text-xs"
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>Download Flow ZIP</span>
+                </a>
+                {sceneVariants.length > 0 && (
+                  <a
+                    href={`/api/products/${encodeURIComponent(product.id)}/scenes/download`}
+                    className="btn-secondary min-h-[34px] text-xs"
+                  >
+                    <Download size={13} aria-hidden="true" />
+                    <span>Clean Scenes (.zip)</span>
+                  </a>
+                )}
               </div>
 
               <ScrubberDropzone
@@ -1109,19 +1433,28 @@ export function StudioPage({
                 onFiles={(files) => void handleBatchDropScenes(files)}
               />
 
-              {sceneVariants.length > 0 && (
-                <a
-                  href={`/api/products/${encodeURIComponent(product.id)}/scenes/download`}
-                  className="btn-secondary min-h-[34px] w-full text-xs"
-                >
-                  <Download size={13} aria-hidden="true" />
-                  <span>Download Clean Scenes (.zip)</span>
-                </a>
-              )}
-
               <div className="space-y-2.5 border-t border-hair pt-3">
-                <div className="flex items-center justify-between">
-                  <span className="mono-head">$0 I2I Prompt Pack</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex overflow-hidden rounded-control border border-line bg-bg-2">
+                    <button
+                      type="button"
+                      onClick={() => setPromptViewMode("flow")}
+                      className={`cursor-pointer px-2.5 py-1 text-[10px] font-bold ${
+                        promptViewMode === "flow" ? "bg-ink text-bg" : "text-ink"
+                      }`}
+                    >
+                      Flow Agent Brief
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPromptViewMode("separate")}
+                      className={`cursor-pointer border-l border-line px-2.5 py-1 text-[10px] font-bold ${
+                        promptViewMode === "separate" ? "bg-ink text-bg" : "text-ink"
+                      }`}
+                    >
+                      Separate Slots
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={() =>
@@ -1136,7 +1469,48 @@ export function StudioPage({
                   </button>
                 </div>
 
-                {promptSlots.length === 0 ? (
+                {promptViewMode === "flow" && (() => {
+                  const brief = buildFlowAgentBrief({
+                    productTitle: draftTitle || product.title,
+                    prompts: promptSlots.map((s, i) => ({
+                      id: s.slotId ?? `slot-${i + 1}`,
+                      label: s.label ?? `Scene ${i + 1}`,
+                      prompt: s.prompt,
+                    })),
+                  });
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="mono-head">All-in-One Flow Prompt</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyField("Flow Agent Brief", brief.allInOnePrompt)}
+                          className="cursor-pointer rounded border border-line bg-card px-2 py-0.5 text-[10px] font-bold text-ink"
+                        >
+                          Copy All-in-One
+                        </button>
+                      </div>
+                      <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-control border border-hair bg-bg p-2.5 font-mono text-[10px] text-ink">
+                        {brief.allInOnePrompt}
+                      </pre>
+                      <div className="flex items-center justify-between">
+                        <span className="mono-head">Optional 5s Video Prompt</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyField("Video Prompt", brief.videoPrompt)}
+                          className="cursor-pointer rounded border border-hair bg-card px-2 py-0.5 text-[10px] font-bold text-ink"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                      <p className="rounded-control border border-hair bg-bg p-2 font-mono text-[10px] text-muted">
+                        {brief.videoPrompt}
+                      </p>
+                    </div>
+                  );
+                })()}
+
+                {promptViewMode === "separate" && (promptSlots.length === 0 ? (
                   <p className="rounded-control border border-hair bg-bg p-3 text-xs text-muted">
                     No prompt pack saved yet. Queue your agent or add copy-ready prompts for
                     Flow, Gemini, or ChatGPT here.
@@ -1180,7 +1554,7 @@ export function StudioPage({
                       />
                     </div>
                   ))
-                )}
+                ))}
 
                 {promptSlots.length > 0 && (
                   <button
@@ -1371,6 +1745,14 @@ export function StudioPage({
                   <Layers size={13} aria-hidden="true" />
                   <span>Copy to Shop</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setResetOpen(true)}
+                  className="btn-secondary min-h-[36px] text-xs text-danger-fg"
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>Reset Built</span>
+                </button>
               </div>
 
               <div className="space-y-2.5 border-t border-hair pt-3">
@@ -1454,11 +1836,17 @@ export function StudioPage({
   }
 
   const listed = isProductListed(product.status);
+  const currentIndex = shopProducts.findIndex((p) => p.id === product.id);
+  const prevItem = currentIndex > 0 ? shopProducts[currentIndex - 1] : null;
+  const nextItem =
+    currentIndex >= 0 && currentIndex < shopProducts.length - 1
+      ? shopProducts[currentIndex + 1]
+      : null;
 
   return (
     <div className="flex flex-1 flex-col gap-4 p-4 sm:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-hair pb-3">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2">
           <Link
             to="/catalog"
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-control border border-line bg-card text-ink hover:bg-bg-2"
@@ -1466,7 +1854,35 @@ export function StudioPage({
           >
             <ArrowLeft size={16} aria-hidden="true" />
           </Link>
-          <div className="min-w-0">
+          <button
+            type="button"
+            onClick={() => setRailOpen(true)}
+            className="btn-secondary min-h-[36px] px-2.5 text-xs"
+          >
+            <PanelLeft size={14} aria-hidden="true" />
+            <span className="hidden sm:inline">Listings</span>
+          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={!prevItem}
+              onClick={() => prevItem && navigate(`/studio/${prevItem.id}`)}
+              aria-label="Previous listing"
+              className="inline-flex h-9 w-8 cursor-pointer items-center justify-center rounded-control border border-hair bg-card text-ink hover:border-line disabled:opacity-40"
+            >
+              <ChevronLeft size={15} />
+            </button>
+            <button
+              type="button"
+              disabled={!nextItem}
+              onClick={() => nextItem && navigate(`/studio/${nextItem.id}`)}
+              aria-label="Next listing"
+              className="inline-flex h-9 w-8 cursor-pointer items-center justify-center rounded-control border border-hair bg-card text-ink hover:border-line disabled:opacity-40"
+            >
+              <ChevronRight size={15} />
+            </button>
+          </div>
+          <div className="min-w-0 pl-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-xs font-bold text-accent-text">
                 {formatItemNumber(product.item_number)}
@@ -1621,6 +2037,29 @@ export function StudioPage({
         productLabel={`${formatItemNumber(product.item_number)} ${product.title}`}
         pending={copyPending}
         onConfirm={handleCopyToShop}
+      />
+
+      <ListingRailDrawer
+        open={railOpen}
+        products={shopProducts}
+        activeProductId={product.id}
+        onClose={() => setRailOpen(false)}
+        onProductsChanged={async () => {
+          await loadShopList();
+          await loadDetail(product.id);
+        }}
+        onToast={onToast}
+      />
+
+      <ConfirmDialog
+        open={resetOpen}
+        title={`Reset built data for ${formatItemNumber(product.item_number)}?`}
+        description="This clears drafts, generated scenes, prompt packs, and queued tasks for this product. Raw supplier photos stay safe."
+        confirmLabel="Reset Built"
+        tone="danger"
+        pending={resetting}
+        onConfirm={() => void handleResetProduct()}
+        onCancel={() => setResetOpen(false)}
       />
 
       <ConfirmDialog

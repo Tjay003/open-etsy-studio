@@ -15,6 +15,8 @@ import type {
   SceneVariantRecord,
   ScrubberResultItem,
   ShopRecord,
+  StorageConfigInfo,
+  StorageInspection,
   StudioEventPayload,
   StudioStatus,
 } from "./types";
@@ -115,10 +117,98 @@ export const studioApi = {
       "Could not copy scene slots",
     ),
 
+  uploadSlotTemplate: async (shopId: string, slotId: string, file: File) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("slotId", slotId);
+    return apiRequest<{ key: string; fileName: string; url: string }>(
+      `/api/shops/${encodeURIComponent(shopId)}/slot-template`,
+      { method: "POST", body: formData },
+      "Could not upload slot template image",
+    );
+  },
+
+  analyzeShopTheme: async (shopId: string, files: File[], slotId?: string | null) => {
+    const formData = new FormData();
+    for (const file of files) formData.append("files", file);
+    if (slotId) formData.append("slotId", slotId);
+    return apiRequest<{
+      ok: boolean;
+      task?: AgentTaskRecord;
+      imagePaths: string[];
+      publicUrls: string[];
+    }>(
+      `/api/shops/${encodeURIComponent(shopId)}/analyze-theme`,
+      { method: "POST", body: formData },
+      "Could not queue inspiration image analysis",
+    );
+  },
+
+  testSheetsWebhook: (shopId: string, webhookUrl?: string) =>
+    apiRequest<{ ok: boolean; version: number | null; status: string; message: string }>(
+      `/api/shops/${encodeURIComponent(shopId)}/sheets/test`,
+      jsonInit("POST", webhookUrl ? { webhookUrl } : {}),
+      "Could not test Google Sheets webhook",
+    ),
+
+  syncSheets: (shopId: string, productIds?: string[]) =>
+    apiRequest<{ ok: boolean; syncedCount: number; skippedCount: number; details: unknown[] }>(
+      `/api/shops/${encodeURIComponent(shopId)}/sheets/sync`,
+      jsonInit("POST", productIds && productIds.length > 0 ? { productIds } : {}),
+      "Could not sync to Google Sheets",
+    ),
+
+  getStorageConfig: () =>
+    apiRequest<StorageConfigInfo>("/api/storage/config", undefined, "Could not load storage config"),
+
+  inspectStorageFolder: (folderPath: string) =>
+    apiRequest<{ inspection: StorageInspection }>(
+      "/api/storage/inspect",
+      jsonInit("POST", { path: folderPath }),
+      "Could not inspect folder",
+    ),
+
+  updateStorageConfig: (payload: {
+    dataDir?: string | null;
+    exportDir?: string | null;
+    mode?: "copy" | "move" | "switch";
+  }) =>
+    apiRequest<
+      StorageConfigInfo & {
+        ok: boolean;
+        swapped: boolean;
+        migration: { copiedDb: boolean; copiedAssets: boolean; removedSource: boolean } | null;
+      }
+    >("/api/storage/config", jsonInit("POST", payload), "Could not update storage settings"),
+
+  pickFolder: (initialPath?: string) =>
+    apiRequest<{ supported: boolean; cancelled: boolean; path: string | null; reason?: string }>(
+      "/api/storage/pick-folder",
+      jsonInit("POST", initialPath ? { initialPath } : {}),
+      "Could not open folder picker",
+    ),
+
+  saveExportToDisk: (payload: {
+    productIds: string[];
+    exportDir?: string;
+    format?: "folder" | "zip" | "both";
+  }) =>
+    apiRequest<{
+      ok: boolean;
+      savedPath: string;
+      fileName: string;
+      fileCount: number;
+      productCount: number;
+      photoCount: number;
+      notes: string[];
+    }>("/api/export/save-to-disk", jsonInit("POST", payload), "Could not save export to disk"),
+
   listProducts: (params: { shopId?: string | null; status?: ProductFilterStatus; search?: string }) => {
     const qs = new URLSearchParams();
     if (params.shopId) qs.set("shopId", params.shopId);
-    if (params.status && params.status !== "all") qs.set("status", params.status);
+    if (params.status && params.status !== "all" && params.status !== "needs_flow") {
+      qs.set("status", params.status);
+    }
     if (params.search?.trim()) qs.set("search", params.search.trim());
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return apiRequest<ProductListResponse>(
@@ -175,6 +265,13 @@ export const studioApi = {
       "/api/products/bulk-delete",
       jsonInit("POST", { productIds }),
       "Could not permanently delete products",
+    ),
+
+  bulkApproveDrafts: (productIds: string[]) =>
+    apiRequest<{ ok: boolean; approvedIds: string[]; skippedIds: string[] }>(
+      "/api/products/bulk-approve",
+      jsonInit("POST", { productIds }),
+      "Could not approve selected drafts",
     ),
 
   resetBuilt: (shopId: string, productIds?: string[]) =>
@@ -306,11 +403,24 @@ export const studioApi = {
     return Array.isArray(data) ? data : data.tasks ?? [];
   },
 
-  enqueueTasks: (payload: { shopId: string; productIds: string[]; kind: AgentTaskKind }) =>
+  enqueueTasks: (payload: {
+    shopId: string;
+    productIds: string[];
+    kind: AgentTaskKind;
+    payload?: Record<string, unknown>;
+    progressMessage?: string;
+  }) =>
     apiRequest<{ tasks?: AgentTaskRecord[]; queued?: number }>(
       "/api/tasks",
       jsonInit("POST", payload),
       "Could not queue tasks for agent",
+    ),
+
+  retryTask: (taskId: string) =>
+    apiRequest<{ task: AgentTaskRecord }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/retry`,
+      jsonInit("POST", {}),
+      "Could not retry task",
     ),
 
   cancelAllTasks: (shopId?: string) =>
@@ -327,15 +437,30 @@ export const studioApi = {
       "Could not clear task history",
     ),
 
-  scrubFiles: async (files: File[]) => {
+  scrubFiles: async (files: File[], outputFormat = "keep") => {
     const formData = new FormData();
     for (const file of files) formData.append("files", file);
+    formData.append("output_format", outputFormat);
     const data = await apiRequest<{ results: ScrubberResultItem[] }>(
       "/api/scrubber/scrub",
       { method: "POST", body: formData },
       "Could not scrub image metadata",
     );
     return data.results ?? [];
+  },
+
+  scrubOneFile: async (file: File, outputFormat = "keep") => {
+    const formData = new FormData();
+    formData.append("files", file);
+    formData.append("output_format", outputFormat);
+    const data = await apiRequest<{ results: ScrubberResultItem[] }>(
+      "/api/scrubber/scrub",
+      { method: "POST", body: formData },
+      "Could not scrub image metadata",
+    );
+    const item = data.results?.[0];
+    if (!item) throw new Error("No scrubbed image returned.");
+    return item;
   },
 
   fetchBytes: async (path: string): Promise<Uint8Array> => {

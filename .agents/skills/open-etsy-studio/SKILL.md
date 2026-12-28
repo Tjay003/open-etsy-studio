@@ -19,13 +19,16 @@ When the user says **"run etsy listing studio"** or **"run open-etsy-studio in l
 2. **Arm the Live Session Bridge waiter:**
    - Run `node packages/mcp/dist/cli.js wait --agent "<AgentName>" --capabilities vision,image_gen` in the background (or call MCP `studio_tasks_wait`).
    - While parked, the server shows a pulsing green **Live Session Listening** badge and buttons switch to **Generate Copy** / **Generate Scenes**.
-3. **Execute every browser click live, then re-arm:**
-   - When the waiter returns `status: "task"`, execute the grounded workflow below (streaming progress steps via `studio_tasks_update`).
-   - In **Antigravity**, generate scenes natively with **Nano Banana 3** (built-in image generation tool, zero API key) and import them via `studio_scene_import_and_scrub`.
-   - Mark the task `completed` (or `failed` with `errorMessage`), report briefly to the user, and **immediately re-arm the waiter** so the next click wakes you automatically.
+3. **Per-Product Fresh Subagent Isolation (Mandatory), then re-arm:**
+   - The main session acts strictly as a lean **Live Session Coordinator** — never process multiple products directly in the main chat context.
+   - When the waiter returns `status: "task"`, spawn a **fresh subagent per product** (`invoke_subagent` with `TypeName: "self"`, distinct role e.g. `Product #001 Worker`, or `Shop Theme Analyzer` for `shop.analyze_theme` / `shop.analyze_slot_theme`) passing the claimed `task`, `product`, and `shop` metadata.
+   - That fresh subagent executes the full grounded workflow below (streaming progress steps via `studio_tasks_update`), generates/scrubs scenes with native image generation via `studio_scene_import_and_scrub` (in Antigravity, **Nano Banana 3**), marks the task `completed` (or `failed` with `errorMessage`), and returns a concise summary.
+   - **Immediately re-arm the waiter** after dispatching so the next click wakes you automatically (cap at 3 concurrent product workers).
    - If the waiter returns `status: "timeout"`, re-arm it silently while the session is active or inform the user it paused.
 
 ## Grounding Rules (Non-Negotiable)
+
+- **Fresh context per product:** Always process each product task inside its own fresh subagent so specs, dimensions, colors, and shop rules never bleed across products.
 
 - **Inspect before writing:** Always view `contact-sheet.jpg` and every pinned sizing/dimension image before drafting titles, descriptions, tags, or scene prompts.
 - **No hallucinated specs:** Every material, dimension, weight, variant count, color, or included accessory must come strictly from verified supplier photos, sizing charts, or product notes. If something is unreadable, omit it or note it as unverified.
