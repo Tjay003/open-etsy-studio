@@ -549,7 +549,7 @@ async function processQueueItemOnce() {
     setItemStatus(item, "completed");
     item.itemNumber = uploadRes.itemNumber;
     item.counts = uploadRes.imageCounts;
-    item.copyQueued = Boolean(uploadRes.taskQueued || uploadRes.task);
+    item.copyQueued = Boolean(uploadRes.taskIds?.length || uploadRes.taskQueued || uploadRes.task);
     item.finishedAt = Date.now();
   } catch (err) {
     console.error(`[BulkQueue] Failed to harvest item ${item.cleanUrl}:`, err);
@@ -761,6 +761,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   if (request.action === "CLEAR_QUEUE") {
     (async () => {
+      const queue = await getQueueState();
+      await clearQueueWatchdog();
+      if (queue.activeTabId) {
+        try {
+          await chrome.tabs.remove(queue.activeTabId);
+        } catch (e) {}
+      }
       await setQueueState({ status: "idle", activeTabId: null, items: [] });
       sendResponse({ success: true });
     })();

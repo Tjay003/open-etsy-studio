@@ -786,6 +786,7 @@ export function updateProduct(
 
   const shouldClearSync =
     patch.title !== undefined ||
+    patch.source_url !== undefined ||
     patch.status !== undefined ||
     patch.quotation_price !== undefined ||
     patch.aliexpress_price !== undefined ||
@@ -995,7 +996,7 @@ export function resetBuilt(
     db.prepare("DELETE FROM scene_prompt_packs WHERE product_id = ?").run(productId);
     db.prepare("DELETE FROM agent_tasks WHERE product_id = ?").run(productId);
     db.prepare(
-      "UPDATE products SET status = 'draft', edited_photos_ready = 0, updated_at = ? WHERE id = ?"
+      "UPDATE products SET status = 'draft', edited_photos_ready = 0, last_synced_at = NULL, updated_at = ? WHERE id = ?"
     ).run(nowIso(), productId);
   });
 

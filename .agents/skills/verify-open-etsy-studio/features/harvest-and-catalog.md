@@ -1,12 +1,14 @@
 # Harvest and catalog
 
-Users add products manually on `/harvest` (or via the Chrome extension) and browse, filter, search, and open them from `/catalog`.
+Users add products manually on `/harvest` (or via the Chrome extension) and browse, filter, search, batch-queue, and open them from `/catalog` (`My Products`) inside the collapsible sidebar shell.
 
 ## Sub-features
 
-- `harvest-manual` creates a manual product with title, quote price, and notes.
-- `catalog-list` displays created products with item numbers and status counts.
-- `catalog-filter` filters products by status (`All`, `Draft`, `Approved`, `Published`, `Trashed`) and search query.
+- `harvest-manual` creates a manual product with photos (`REF` pinning and `Ctrl+V` paste), title, `Supplier cost (USD)`, optional `Source URL`, and notes via `Scrub & Add Product`.
+- `catalog-header-actions` shows the compact `Queue` pill, smart split button (`Copy + I2I ($0)` / `Copy + Prompts` / `Copy Only` targeting selected rows when checked or unbuilt rows when none are checked) with popover (`Choose Generate Mode` + `Photo Pack Tools`: `Flow ZIP (N)`, `Upload Scenes`), and `+ Add Products`.
+- `catalog-filter` filters products by status (`All (N)`, `Draft (N)`, `Approved (N)`, `Listed (N)`, `Needs Flow (N)`, `Trash (N)`) and search query.
+- `catalog-bulk-bar` shows a single-row light sticky bar (`N selected`, `× Clear`, `Export (.zip)`, optional `Copy to Shop…`, `Mark Listed`, `Mark Unlisted`, `Trash (N)` or Trash actions) with an upward `•••` menu (`Approve Drafts`, `Copy Agent Prompt`, optional `Save to Disk`, `Reset Built`).
+- `sidebar-edge-toggle` floats the `Collapse sidebar` / `Expand sidebar` button on the sidebar's right border edge and keeps setup tabs tucked under `Show Setup Tabs`.
 - `catalog-open-studio` opens a product directly in `/studio/:productId`.
 
 ## How to get to it (user POV)
@@ -21,21 +23,28 @@ Preconditions:
 - Isolated server launched via `verify-studio.mjs launch` and setup completed.
 - `verify-studio.mjs doctor` reports `"ok": true`.
 
-- **Create product and confirm in catalog.** Seed via `verify-studio.mjs seed-product --title "Verify Ceramic Lamp" --quote "18.50"` (or fill and submit `/harvest` directly), then run `browser-run`:
+- **Create product and exercise new catalog controls.** Seed via `verify-studio.mjs seed-product --title "Verify Ceramic Lamp" --quote "18.50"` (or fill and submit `/harvest` directly), then run `browser-run`:
   ```json
   [
     { "action": "goto", "path": "/catalog" },
     { "action": "waitText", "text": "Verify Ceramic Lamp" },
     { "action": "snapshot", "file": "catalog-with-product.json" },
-    { "action": "screenshot", "file": "catalog-with-product.png" },
-    { "action": "clickButton", "name": "Approved" },
-    { "action": "screenshot", "file": "catalog-filter-approved.png" },
-    { "action": "clickButton", "name": "All" }
+    { "action": "clickButton", "name": "Select all" },
+    { "action": "assertVisible", "name": "Export (.zip)" },
+    { "action": "screenshot", "file": "catalog-selected.png" },
+    { "action": "clickButton", "name": "Clear" },
+    { "action": "clickButton", "name": "Collapse sidebar" },
+    { "action": "screenshot", "file": "catalog-sidebar-collapsed.png" },
+    { "action": "clickButton", "name": "Expand sidebar" },
+    { "action": "clickButton", "name": "Approved (" },
+    { "action": "clickButton", "name": "All (" }
   ]
   ```
 - **Verify SQLite persistence.** Run `verify-studio.mjs db-check` and confirm `"Verify Ceramic Lamp"` exists in `products`.
 
 ## Gotchas
 
+- Filter pills include live counts (`All (N)`, `Draft (N)`, `Approved (N)`, `Listed (N)`, `Needs Flow (N)`, `Trash (N)`); match prefixes rather than old names like `Published` or `Trashed`.
+- `Reset Built` is no longer in the top `Select all` strip—it lives inside the bulk bar's `•••` overflow menu.
 - AliExpress URL bulk harvesting depends on the Chrome extension and external network pages—do not expect headless Chrome runs to scrape AliExpress.
-- When testing downstream pages without exercising `/harvest`, seed quickly with `verify-studio.mjs seed-product --title "Verify Ceramic Lamp" --quote "18.50"`.
+- `Flow ZIP (N)` inside the header popover stays disabled with a `Select rows` hint when zero products are checked.

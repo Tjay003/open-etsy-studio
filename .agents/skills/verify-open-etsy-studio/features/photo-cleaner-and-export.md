@@ -1,17 +1,17 @@
 # Photo cleaner and export
 
-Photo Cleaner (`/scrubber`) strips EXIF/IPTC/XMP/C2PA metadata locally, and Export & Google Sheets (`/sheets`) manages approved listing exports and optional webhook syncing.
+Photo Cleaner (`/scrubber`) strips EXIF/IPTC/XMP/ICC/C2PA metadata locally with an output format selector and forensics audit modal, and Export & Google Sheets (`/sheets`) manages approved listing exports, Apps Script v4 setup, and optional webhook syncing.
 
 ## Sub-features
 
-- `scrubber-render` renders the `Quick Metadata Cleaner` page with upload dropzone.
-- `scrubber-clean` accepts an image upload, scrubs metadata via Sharp, and exposes a download action.
-- `sheets-render` renders the `Export & Google Sheets` hub with approved/pending/synced counts.
-- `sheets-export-controls` displays export controls cleanly even when no webhook URL is configured.
+- `scrubber-render` renders the `Quick Metadata Cleaner` page with output format selector (`keep`, `jpeg`, `png`, `webp`), upload dropzone, `Download All (.zip)`, and `Clear`.
+- `scrubber-clean` accepts an image upload, scrubs metadata via Sharp, exposes a download action, and opens the before/after `Audit` forensics modal (`ForensicsAuditModal`).
+- `sheets-render` renders the `Export & Google Sheets` hub with 4 summary stat cards (`Approved Ready`, `Pending Sync`, `Synced`, `Clean Scenes`) and the `Apps Script v4 Template` modal (closing via button or `Escape`).
+- `sheets-export-controls` displays export controls (`Sync Pending`, `Download Approved (.zip)`, and conditional `Save All to Disk` / per-row `Disk` when `exportDir` is set) even when no webhook URL is configured.
 
 ## How to get to it (user POV)
 
-- Click `Shop Setup` → `Photo Cleaner` (`/scrubber`).
+- Click `Show Setup Tabs` → `Photo Cleaner` (`/scrubber`).
 - Click `4. Export & Sheets` (`/sheets`).
 
 ## Driving it with verify-studio.mjs
@@ -21,7 +21,7 @@ Preconditions:
 - Isolated server launched via `verify-studio.mjs launch` and setup completed.
 - `verify-studio.mjs doctor` reports `"ok": true`.
 
-- **Capture both routes.** Run `browser-run` with:
+- **Capture both routes and Apps Script modal.** Run `browser-run` with:
   ```json
   [
     { "action": "goto", "path": "/scrubber" },
@@ -29,6 +29,9 @@ Preconditions:
     { "action": "screenshot", "file": "scrubber.png" },
     { "action": "goto", "path": "/sheets" },
     { "action": "waitText", "text": "Export & Google Sheets" },
+    { "action": "clickButton", "name": "Apps Script v4 Template" },
+    { "action": "waitText", "text": "Google Apps Script v4 Template" },
+    { "action": "pressKey", "key": "Escape" },
     { "action": "screenshot", "file": "sheets.png" }
   ]
   ```
@@ -36,5 +39,7 @@ Preconditions:
 
 ## Gotchas
 
+- `verify-studio.mjs browser-run` does not have a file-input upload step yet, so report `scrubber-clean` (actual file drop + Sharp scrub) as unverified via browser automation unless tested separately via API/vitest.
+- `Save All to Disk` and per-row `Disk` buttons are hidden unless `exportDir` is configured.
 - Do **not** configure or trigger a live external Google Sheets webhook URL during isolated verification.
-- Testing direct-to-disk export (`POST /api/export/save-to-disk`) requires an `exportDir`; avoid writing to the user's real export folder during verification.
+- Avoid writing direct-to-disk exports (`POST /api/export/save-to-disk`) to the user's real export folder during verification.

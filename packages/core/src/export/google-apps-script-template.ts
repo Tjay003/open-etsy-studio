@@ -256,12 +256,20 @@ function formatItemRow(item) {
   ];
 }
 
+function sanitizeSheetCell(val) {
+  if (typeof val === "string" && /^[=+\\-@\\t\\r]/.test(val)) {
+    return "'" + val;
+  }
+  return val;
+}
+
 function writeItemRow(sheet, row, rowValues, item) {
-  sheet.getRange(row, 1, 1, rowValues.length).setValues([rowValues]);
+  var safeRow = rowValues.map(sanitizeSheetCell);
+  sheet.getRange(row, 1, 1, safeRow.length).setValues([safeRow]);
   var altCol = findColumn(sheet, "alt_texts");
-  if (altCol > 0) sheet.getRange(row, altCol).setValues([[item.alt_texts || ""]]);
+  if (altCol > 0) sheet.getRange(row, altCol).setValues([[sanitizeSheetCell(item.alt_texts || "")]]);
   var sellCol = findColumn(sheet, "listing_price");
-  if (sellCol > 0) sheet.getRange(row, sellCol).setValues([[item.listing_price || ""]]);
+  if (sellCol > 0) sheet.getRange(row, sellCol).setValues([[sanitizeSheetCell(item.listing_price || "")]]);
   applyRowValidation(sheet, row);
 }
 

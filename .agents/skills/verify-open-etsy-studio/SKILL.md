@@ -55,6 +55,7 @@ Supported `browser-run` step actions (passed via `--steps-file <path>` or `--ste
 - `assertPath`: `{ "action": "assertPath", "path": "/catalog" }`
 - `clickButton`: `{ "action": "clickButton", "name": "Skip setup" }`
 - `fillLabel`: `{ "action": "fillLabel", "label": "Title", "value": "Verify Ceramic Lamp" }`
+- `pressKey`: `{ "action": "pressKey", "key": "Escape" }`
 - `scroll`: `{ "action": "scroll", "y": 800 }`
 - `assertVisible`: `{ "action": "assertVisible", "name": "Save Shop Rules" }`
 - `snapshot`: `{ "action": "snapshot", "file": "before.json" }`

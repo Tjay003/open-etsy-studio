@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   AlertCircle,
@@ -51,6 +51,7 @@ import type {
   PromptPackSlot,
   SceneVariantRecord,
   ShopRecord,
+  StudioEventPayload,
 } from "../lib/types";
 import {
   parsePromptPackSlots,
@@ -73,6 +74,7 @@ export interface StudioPageProps {
   agentListening?: boolean;
   agentName?: string | null;
   refreshToken: number;
+  lastEvent?: StudioEventPayload | null;
   onToast: (toast: {
     tone: "ok" | "info" | "error" | "progress";
     title: string;
@@ -90,6 +92,7 @@ export function StudioPage({
   agentListening = false,
   agentName = null,
   refreshToken,
+  lastEvent = null,
   onToast,
 }: StudioPageProps) {
   const { productId } = useParams<{ productId: string }>();
@@ -142,6 +145,49 @@ export function StudioPage({
   const [copyPending, setCopyPending] = useState(false);
   const [deleteSceneTarget, setDeleteSceneTarget] = useState<SceneVariantRecord | null>(null);
 
+  const activeShopId = activeShop?.id ?? null;
+  const requestIdRef = useRef(0);
+  const prevRefreshTokenRef = useRef(refreshToken);
+  const lastEventRef = useRef<StudioEventPayload | null>(lastEvent);
+  lastEventRef.current = lastEvent;
+
+  const loadedDraftRef = useRef<{
+    id: string | null;
+    title: string;
+    description: string;
+    tagsText: string;
+    category: string;
+  } | null>(null);
+  const loadedDetailsRef = useRef<{
+    cost: string;
+    customPrice: string;
+    sourceUrl: string;
+    notes: string;
+  } | null>(null);
+  const loadedPromptsRef = useRef<string | null>(null);
+  const editorStateRef = useRef({
+    draftTitle: "",
+    draftDescription: "",
+    draftTagsText: "",
+    draftCategory: "",
+    detailsCost: "",
+    detailsCustomPrice: "",
+    detailsSourceUrl: "",
+    detailsNotes: "",
+    promptSlotsJson: "[]",
+  });
+  editorStateRef.current = {
+    draftTitle,
+    draftDescription,
+    draftTagsText,
+    draftCategory,
+    detailsCost,
+    detailsCustomPrice,
+    detailsSourceUrl,
+    detailsNotes,
+    promptSlotsJson: JSON.stringify(promptSlots),
+  };
+
   const hydrateDraftEditor = useCallback((draft: DraftRecord | null, fallbackTitle: string) => {
     if (!draft) {
       setSelectedDraftId(null);
@@ -149,27 +195,45 @@ export function StudioPage({
       setDraftDescription("");
       setDraftTagsText("");
       setDraftCategory("");
+      loadedDraftRef.current = {
+        id: null,
+        title: fallbackTitle,
+        description: "",
+        tagsText: "",
+        category: "",
+      };
       return;
     }
+    const tagsText = parseTags(draft).join(", ");
+    const category = draft.category ?? "";
     setSelectedDraftId(draft.id);
     setDraftTitle(draft.title);
     setDraftDescription(draft.description);
-    setDraftTagsText(parseTags(draft).join(", "));
-    setDraftCategory(draft.category ?? "");
+    setDraftTagsText(tagsText);
+    setDraftCategory(category);
+    loadedDraftRef.current = {
+      id: draft.id,
+      title: draft.title,
+      description: draft.description,
+      tagsText,
+      category,
+    };
   }, []);
 
   const loadShopList = useCallback(async () => {
-    if (!activeShop) return [];
-    const res = await studioApi.listProducts({ shopId: activeShop.id, status: "all" });
+    if (!activeShopId) return [];
+    const res = await studioApi.listProducts({ shopId: activeShopId, status: "all" });
     setShopProducts(res.products ?? []);
     return res.products ?? [];
-  }, [activeShop]);
+  }, [activeShopId]);
 
   const loadDetail = useCallback(
-    async (id: string) => {
-      setLoading(true);
+    async (id: string, opts?: { silent?: boolean }) => {
+      const reqId = ++requestIdRef.current;
+      if (!opts?.silent) setLoading(true);
       try {
         const res = await studioApi.getProduct(id);
+        if (reqId !== requestIdRef.current) return;
         setDetail(res);
         setSceneVariants(res.variants ?? []);
         const ordered = orderGalleryPhotos(res.variants ?? []);
@@ -180,20 +244,59 @@ export function StudioPage({
         );
         const latestDraft =
           [...(res.drafts ?? [])].sort((a, b) => b.version - a.version)[0] ?? null;
-        hydrateDraftEditor(latestDraft, res.product.title);
-        setPromptSlots(parsePromptPackSlots(res.promptPack));
-        setDetailsCost(res.product.quotation_price ?? res.product.aliexpress_price ?? "");
-        setDetailsCustomPrice(res.product.custom_listing_price ?? "");
-        setDetailsSourceUrl(res.product.source_url ?? "");
-        setDetailsNotes(res.product.notes ?? "");
+        const cur = editorStateRef.current;
+        const prevDraft = loadedDraftRef.current;
+        const draftDirty =
+          prevDraft !== null &&
+          (cur.draftTitle !== prevDraft.title ||
+            cur.draftDescription !== prevDraft.description ||
+            cur.draftTagsText !== prevDraft.tagsText ||
+            cur.draftCategory !== prevDraft.category);
+        if (!opts?.silent || !draftDirty) {
+          hydrateDraftEditor(latestDraft, res.product.title);
+        }
+
+        const nextSlots = parsePromptPackSlots(res.promptPack);
+        const nextSlotsJson = JSON.stringify(nextSlots);
+        const promptsDirty =
+          loadedPromptsRef.current !== null && cur.promptSlotsJson !== loadedPromptsRef.current;
+        if (!opts?.silent || !promptsDirty) {
+          setPromptSlots(nextSlots);
+          loadedPromptsRef.current = nextSlotsJson;
+        }
+
+        const nextCost = res.product.quotation_price ?? res.product.aliexpress_price ?? "";
+        const nextCustomPrice = res.product.custom_listing_price ?? "";
+        const nextSourceUrl = res.product.source_url ?? "";
+        const nextNotes = res.product.notes ?? "";
+        const prevDetails = loadedDetailsRef.current;
+        const detailsDirty =
+          prevDetails !== null &&
+          (cur.detailsCost !== prevDetails.cost ||
+            cur.detailsCustomPrice !== prevDetails.customPrice ||
+            cur.detailsSourceUrl !== prevDetails.sourceUrl ||
+            cur.detailsNotes !== prevDetails.notes);
+        if (!opts?.silent || !detailsDirty) {
+          setDetailsCost(nextCost);
+          setDetailsCustomPrice(nextCustomPrice);
+          setDetailsSourceUrl(nextSourceUrl);
+          setDetailsNotes(nextNotes);
+          loadedDetailsRef.current = {
+            cost: nextCost,
+            customPrice: nextCustomPrice,
+            sourceUrl: nextSourceUrl,
+            notes: nextNotes,
+          };
+        }
       } catch (err: unknown) {
+        if (reqId !== requestIdRef.current) return;
         onToast({
           tone: "error",
           title: "Could not load listing",
           detail: err instanceof Error ? err.message : undefined,
         });
       } finally {
-        setLoading(false);
+        if (reqId === requestIdRef.current && !opts?.silent) setLoading(false);
       }
     },
     [hydrateDraftEditor, onToast],
@@ -222,7 +325,18 @@ export function StudioPage({
     return () => {
       active = false;
     };
-  }, [productId, refreshToken, loadShopList, loadDetail, navigate]);
+  }, [productId, loadShopList, loadDetail, navigate]);
+
+  useEffect(() => {
+    if (prevRefreshTokenRef.current === refreshToken) return;
+    prevRefreshTokenRef.current = refreshToken;
+    const ev = lastEventRef.current;
+    if (ev?.shopId && activeShopId && ev.shopId !== activeShopId) return;
+    void loadShopList().catch(() => {});
+    if (!productId) return;
+    if (ev?.productId && ev.productId !== productId) return;
+    void loadDetail(productId, { silent: true });
+  }, [refreshToken, productId, activeShopId, loadShopList, loadDetail]);
 
   useEffect(() => {
     if (!focusModalOpen) return;

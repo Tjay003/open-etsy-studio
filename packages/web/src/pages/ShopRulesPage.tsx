@@ -81,42 +81,46 @@ export function ShopRulesPage({
   const slotInspoRef = useRef<HTMLInputElement>(null);
   const slotTemplateRef = useRef<HTMLInputElement>(null);
   const pendingSlotIdRef = useRef<string | null>(null);
+  const activeShopRef = useRef<ShopRecord | null>(activeShop);
+  activeShopRef.current = activeShop;
+  const activeShopId = activeShop?.id ?? null;
 
   useEffect(() => {
-    if (!activeShop) return;
+    const shop = activeShopRef.current;
+    if (!shop) return;
     setForm({
-      shop_name: activeShop.shop_name ?? "",
-      tagline: activeShop.tagline ?? "",
-      niche: activeShop.niche ?? "",
-      voice: activeShop.voice?.trim() ? activeShop.voice : DEFAULT_SHOP_RULES.voice,
-      brand_profile: activeShop.brand_profile ?? "",
-      seo_rules: activeShop.seo_rules?.trim() ? activeShop.seo_rules : DEFAULT_SHOP_RULES.seo_rules,
-      formatting_rules: activeShop.formatting_rules?.trim()
-        ? activeShop.formatting_rules
+      shop_name: shop.shop_name ?? "",
+      tagline: shop.tagline ?? "",
+      niche: shop.niche ?? "",
+      voice: shop.voice?.trim() ? shop.voice : DEFAULT_SHOP_RULES.voice,
+      brand_profile: shop.brand_profile ?? "",
+      seo_rules: shop.seo_rules?.trim() ? shop.seo_rules : DEFAULT_SHOP_RULES.seo_rules,
+      formatting_rules: shop.formatting_rules?.trim()
+        ? shop.formatting_rules
         : DEFAULT_SHOP_RULES.formatting_rules,
-      description_structure: activeShop.description_structure?.trim()
-        ? activeShop.description_structure
+      description_structure: shop.description_structure?.trim()
+        ? shop.description_structure
         : DEFAULT_SHOP_RULES.description_structure,
-      banned_language: activeShop.banned_language?.trim()
-        ? activeShop.banned_language
+      banned_language: shop.banned_language?.trim()
+        ? shop.banned_language
         : DEFAULT_SHOP_RULES.banned_language,
-      policy_footer: activeShop.policy_footer ?? "",
-      require_policy_footer: Boolean(activeShop.require_policy_footer),
-      scene_design_theme: activeShop.scene_design_theme?.trim()
-        ? activeShop.scene_design_theme
+      policy_footer: shop.policy_footer ?? "",
+      require_policy_footer: Boolean(shop.require_policy_footer),
+      scene_design_theme: shop.scene_design_theme?.trim()
+        ? shop.scene_design_theme
         : DEFAULT_SHOP_RULES.scene_design_theme,
       pricing_markup_multiplier:
-        activeShop.pricing_markup_multiplier != null
-          ? String(activeShop.pricing_markup_multiplier)
+        shop.pricing_markup_multiplier != null
+          ? String(shop.pricing_markup_multiplier)
           : "",
-      pricing_rounding: normalizePricingRounding(activeShop.pricing_rounding),
-      next_item_number: String(activeShop.next_item_number ?? 1),
+      pricing_rounding: normalizePricingRounding(shop.pricing_rounding),
+      next_item_number: String(shop.next_item_number ?? 1),
     });
-    const parsed = parseSceneSlots(activeShop);
+    const parsed = parseSceneSlots(shop);
     setSlots(parsed.length > 0 ? parsed : DEFAULT_SCENE_SLOTS.map((s) => ({ ...s })));
     setCopiedNotice(null);
     setInspoPromptFallback(null);
-  }, [activeShop]);
+  }, [activeShopId]);
 
   const handleSave = async () => {
     if (!activeShop) return;

@@ -901,9 +901,15 @@ function mountInPageFloatingPill() {
 
         if (res && res.success) {
           const itemLabel = res.itemNumber ? (String(res.itemNumber).startsWith("#") ? res.itemNumber : `#${res.itemNumber}`) : "#New";
-          toastMsg.innerHTML = res.wasRestored
-            ? `Restored <span style="color: #F1641E;">${itemLabel}</span> from Trash`
-            : `Saved as <span style="color: #F1641E;">${itemLabel}</span>`;
+          const itemSpan = document.createElement("span");
+          itemSpan.style.color = "#F1641E";
+          itemSpan.textContent = String(itemLabel);
+          toastMsg.textContent = "";
+          if (res.wasRestored) {
+            toastMsg.append("Restored ", itemSpan, " from Trash");
+          } else {
+            toastMsg.append("Saved as ", itemSpan);
+          }
           pillToast.classList.add("visible");
           chrome.storage.local.get(["studioSession"], (s) => {
             const url = s.studioSession?.studioUrl || "http://127.0.0.1:4321";

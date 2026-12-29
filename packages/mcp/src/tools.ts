@@ -1057,10 +1057,15 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
 
       const deadline = Date.now() + timeoutMs;
       const MAX_HTTP_WAIT_CHUNK_MS = 240_000;
+      let retriedStaleToken = false;
 
       if (discovery) {
-        const endpoint = `${discovery.url.replace(/\/+$/, "")}/api/agent/wait`;
         while (!ctx.signal?.aborted) {
+          const currentDiscovery = readServerDiscovery(ctx.dataDir);
+          if (!currentDiscovery) {
+            break;
+          }
+          const endpoint = `${currentDiscovery.url.replace(/\/+$/, "")}/api/agent/wait`;
           const remainingMs = Math.max(100, deadline - Date.now());
           const chunkMs = Math.min(remainingMs, MAX_HTTP_WAIT_CHUNK_MS);
           const timeoutSignal = AbortSignal.timeout(chunkMs + 15_000);
@@ -1072,7 +1077,7 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "X-Studio-Token": discovery.token,
+                "X-Studio-Token": currentDiscovery.token,
               },
               body: JSON.stringify({
                 agentName: input.agentName,
@@ -1086,11 +1091,23 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
               signal,
             });
             if (res.ok) {
+              retriedStaleToken = false;
               const data = (await res.json()) as Record<string, unknown>;
               if (data.status !== "timeout" || Date.now() >= deadline - 100) {
                 return data;
               }
               continue;
+            }
+            if (res.status === 401) {
+              if (!retriedStaleToken) {
+                retriedStaleToken = true;
+                const refreshed = readServerDiscovery(ctx.dataDir);
+                if (refreshed && refreshed.token !== currentDiscovery.token) {
+                  continue;
+                }
+              }
+              // Stale discovery token — fall back to SQLite polling.
+              break;
             }
             if (res.status !== 404 && res.status !== 502 && res.status !== 503) {
               // Fall through only for unreachable/stale discovery or missing endpoint.
@@ -1109,7 +1126,7 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
                 product: null,
                 shop: null,
                 queuedRemaining: getTaskStatusCounts(ctx.db).queued,
-                serverUrl: discovery.url,
+                serverUrl: currentDiscovery.url,
                 mode: "http-bridge",
               };
             }

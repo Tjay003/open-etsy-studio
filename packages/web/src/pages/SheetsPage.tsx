@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Check,
@@ -66,21 +66,33 @@ export function SheetsPage({
   const [savingDisk, setSavingDisk] = useState<string | null>(null);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
+  const prevRefreshTokenRef = useRef(refreshToken);
 
   useEffect(() => {
     setWebhookInput(activeShop?.google_sheets_webhook_url ?? "");
     setScriptVersion(null);
   }, [activeShop?.id, activeShop?.google_sheets_webhook_url]);
 
-  const loadProducts = useCallback(async () => {
-    if (!activeShop) {
+  useEffect(() => {
+    if (!templateOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTemplateOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [templateOpen]);
+
+  const activeShopId = activeShop?.id ?? null;
+
+  const loadProducts = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!activeShopId) {
       setProducts([]);
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!opts?.silent) setLoading(true);
     try {
-      const res = await studioApi.listProducts({ shopId: activeShop.id, status: "all" });
+      const res = await studioApi.listProducts({ shopId: activeShopId, status: "all" });
       setProducts(res.products ?? []);
     } catch (err: unknown) {
       onToast({
@@ -89,13 +101,19 @@ export function SheetsPage({
         detail: err instanceof Error ? err.message : undefined,
       });
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
-  }, [activeShop, onToast]);
+  }, [activeShopId, onToast]);
 
   useEffect(() => {
     void loadProducts();
-  }, [loadProducts, refreshToken]);
+  }, [loadProducts]);
+
+  useEffect(() => {
+    if (prevRefreshTokenRef.current === refreshToken) return;
+    prevRefreshTokenRef.current = refreshToken;
+    void loadProducts({ silent: true });
+  }, [refreshToken, loadProducts]);
 
   const approvedProducts = products.filter(isProductApproved);
   const pendingProducts = approvedProducts.filter((p) => !p.last_synced_at);

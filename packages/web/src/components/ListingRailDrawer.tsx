@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, CheckSquare, Loader2, X } from "lucide-react";
 import { formatItemNumber } from "@open-etsy-studio/core/browser";
@@ -27,6 +27,15 @@ export function ListingRailDrawer({
   const [filter, setFilter] = useState<RailFilter>("all");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [approving, setApproving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -69,7 +78,7 @@ export function ListingRailDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex bg-ink/40 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex bg-ink/40 backdrop-blur-sm" onClick={onClose}>
       <aside
         role="dialog"
         aria-modal="true"

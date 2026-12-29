@@ -107,13 +107,29 @@ function sortByItemNumber(rows: readonly ListingExportRow[]): ListingExportRow[]
  * item-number order. Photo columns are sized to the product with the most
  * photos.
  */
+function resolveExportRows(
+  rows: readonly ListingExportRow[],
+  mode: ListingExportMode
+): ListingExportRow[] {
+  const sorted = sortByItemNumber(rows);
+  if (mode !== "batch") return sorted;
+  const shopNames = new Set(
+    sorted.map((r) => (r.shopName || "").trim().toLowerCase())
+  );
+  if (shopNames.size <= 1) return sorted;
+  return sorted.map((row) => ({
+    ...row,
+    folderName: `${slugify(row.shopName || "shop")}-${row.folderName}`,
+  }));
+}
+
 export function buildListingSheet(
   rows: readonly ListingExportRow[],
   mode: ListingExportMode,
   options: { missing?: ReadonlySet<string> } = {}
 ): SheetCell[][] {
   assertRowLimit(rows);
-  const sorted = sortByItemNumber(rows);
+  const sorted = resolveExportRows(rows, mode);
   const maxPhotos = sorted.reduce((max, r) => Math.max(max, r.photos.length), 0);
 
   const header: SheetCell[] = [
@@ -187,7 +203,7 @@ export async function buildListingExportZip(
     throw new Error("A single Listing Export holds exactly one listing.");
   }
 
-  const sorted = sortByItemNumber(rows);
+  const sorted = resolveExportRows(rows, mode);
   const notes: string[] = [];
   const missing = new Set<string>();
   const { default: JSZip } = await import("jszip");
@@ -228,7 +244,7 @@ export async function buildListingExportZip(
   });
 
   results.forEach((result, i) => {
-    const { row, photo, path } = jobs[i];
+    const { row, path } = jobs[i];
     const label = `${formatItemNumber(row.itemNumber)} ${row.title}`.trim();
     if (result.status === "rejected") {
       missing.add(path);

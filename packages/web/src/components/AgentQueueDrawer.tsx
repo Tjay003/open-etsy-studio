@@ -92,6 +92,15 @@ export function AgentQueueDrawer({
     };
   }, [open, shopId, refreshToken]);
 
+  useEffect(() => {
+    if (!open || confirmMode !== null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, confirmMode, onClose]);
+
   if (!open) return null;
 
   const queuedCount = tasks.filter((t) => t.status === "queued").length;

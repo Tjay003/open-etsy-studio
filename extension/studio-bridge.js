@@ -56,7 +56,7 @@ const BRIDGE_VERSION = "1.0.0";
   function postQueueState(queue) {
     window.postMessage(
       { type: "STUDIO_QUEUE_STATE", queue: queue || { status: "idle", activeTabId: null, items: [] } },
-      "*"
+      window.location.origin
     );
   }
 
@@ -70,12 +70,12 @@ const BRIDGE_VERSION = "1.0.0";
       if (chrome.runtime.lastError) {
         window.postMessage(
           { type: "STUDIO_QUEUE_ERROR", error: chrome.runtime.lastError.message },
-          "*"
+          window.location.origin
         );
         return;
       }
       if (response && response.success === false) {
-        window.postMessage({ type: "STUDIO_QUEUE_ERROR", error: response.error }, "*");
+        window.postMessage({ type: "STUDIO_QUEUE_ERROR", error: response.error }, window.location.origin);
       }
       if (action === "GET_QUEUE_STATE") {
         postQueueState(response && response.queue);
@@ -89,7 +89,7 @@ const BRIDGE_VERSION = "1.0.0";
 
   // Mark document with extension connection status
   document.documentElement.setAttribute("data-etsy-extension-connected", "true");
-  window.postMessage({ type: "ETSY_EXTENSION_PONG", version: BRIDGE_VERSION }, "*");
+  window.postMessage({ type: "ETSY_EXTENSION_PONG", version: BRIDGE_VERSION }, window.location.origin);
 
   // Initial sync on page load
   await syncSession();
@@ -102,7 +102,7 @@ const BRIDGE_VERSION = "1.0.0";
       syncSession();
     }
     if (event.data && event.data.type === "ETSY_EXTENSION_PING") {
-      window.postMessage({ type: "ETSY_EXTENSION_PONG", version: BRIDGE_VERSION }, "*");
+      window.postMessage({ type: "ETSY_EXTENSION_PONG", version: BRIDGE_VERSION }, window.location.origin);
     }
     const queueAction = event.data && QUEUE_ACTIONS[event.data.type];
     if (queueAction) {

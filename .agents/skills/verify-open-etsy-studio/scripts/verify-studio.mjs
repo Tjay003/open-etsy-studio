@@ -634,6 +634,25 @@ async function cmdBrowserRun(flags) {
           throw new Error(`fillLabel could not find input matching: ${step.label}`);
         }
         await sleep(200);
+      } else if (action === "pressKey") {
+        const key = String(step.key || "Escape");
+        const code = key === "Escape" ? "Escape" : key;
+        const vk = key === "Escape" ? 27 : 0;
+        await cdp.send("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key,
+          code,
+          windowsVirtualKeyCode: vk,
+          nativeVirtualKeyCode: vk,
+        });
+        await cdp.send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key,
+          code,
+          windowsVirtualKeyCode: vk,
+          nativeVirtualKeyCode: vk,
+        });
+        await sleep(250);
       } else if (action === "scroll") {
         await cdp.evaluate(`window.scrollTo(0, ${Number(step.y ?? 0)})`);
         await sleep(250);

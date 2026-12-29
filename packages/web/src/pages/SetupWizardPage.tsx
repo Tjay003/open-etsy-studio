@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
@@ -119,26 +119,31 @@ export function SetupWizardPage({
     };
   }, [status.dataDir]);
 
+  const activeShopRef = useRef<ShopRecord | null>(activeShop);
+  activeShopRef.current = activeShop;
+  const activeShopId = activeShop?.id ?? null;
+
   useEffect(() => {
-    if (!activeShop) return;
-    setShopName(activeShop.shop_name ?? "My Etsy Shop");
-    setNiche(activeShop.niche ?? "");
-    setVoice(activeShop.voice?.trim() ? activeShop.voice : DEFAULT_SHOP_RULES.voice);
+    const shop = activeShopRef.current;
+    if (!shop) return;
+    setShopName(shop.shop_name ?? "My Etsy Shop");
+    setNiche(shop.niche ?? "");
+    setVoice(shop.voice?.trim() ? shop.voice : DEFAULT_SHOP_RULES.voice);
     setBannedLanguage(
-      activeShop.banned_language?.trim()
-        ? activeShop.banned_language
+      shop.banned_language?.trim()
+        ? shop.banned_language
         : DEFAULT_SHOP_RULES.banned_language,
     );
-    setPolicyFooter(activeShop.policy_footer ?? "");
+    setPolicyFooter(shop.policy_footer ?? "");
     setMarkupMultiplier(
-      activeShop.pricing_markup_multiplier != null
-        ? String(activeShop.pricing_markup_multiplier)
+      shop.pricing_markup_multiplier != null
+        ? String(shop.pricing_markup_multiplier)
         : "2.5",
     );
-    setRounding(normalizePricingRounding(activeShop.pricing_rounding ?? "99"));
-    const nextSlots = parseSceneSlots(activeShop);
+    setRounding(normalizePricingRounding(shop.pricing_rounding ?? "99"));
+    const nextSlots = parseSceneSlots(shop);
     if (nextSlots.length > 0) setSceneSlots(nextSlots);
-  }, [activeShop]);
+  }, [activeShopId]);
 
   const handleInspectFolder = async (target: string) => {
     if (!target.trim()) return;

@@ -89,20 +89,25 @@ export function AppShell({
           collapsed ? "w-[74px]" : "w-[248px]"
         }`}
       >
-        <div className="flex items-center justify-between gap-2 border-b border-hair px-3 py-3.5">
+        <button
+          type="button"
+          onClick={() => setCollapsed((c) => !c)}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          className="absolute -right-3.5 top-4 z-20 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-2 border-line bg-card text-ink shadow-hard-xs hover:bg-bg-2"
+        >
+          {collapsed ? (
+            <PanelLeftOpen size={14} aria-hidden="true" />
+          ) : (
+            <PanelLeftClose size={14} aria-hidden="true" />
+          )}
+        </button>
+
+        <div
+          className={`flex items-center border-b border-hair px-3 py-3.5 ${
+            collapsed ? "justify-center" : "justify-between gap-2"
+          }`}
+        >
           {collapsed ? <BrandMark className="mx-auto h-8 w-8" priority /> : <BrandLogo className="h-7" priority />}
-          <button
-            type="button"
-            onClick={() => setCollapsed((c) => !c)}
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-control border border-hair bg-card text-muted hover:border-line hover:text-ink"
-          >
-            {collapsed ? (
-              <PanelLeftOpen size={14} aria-hidden="true" />
-            ) : (
-              <PanelLeftClose size={14} aria-hidden="true" />
-            )}
-          </button>
         </div>
 
         {!collapsed && status.shops.length > 0 && (

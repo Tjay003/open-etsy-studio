@@ -4,7 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
-import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import JSZip from "jszip";
 import { z, ZodError } from "zod";
@@ -64,6 +63,7 @@ import {
   openStudioDb,
   orderGalleryPhotos,
   OVERSIZE_UPLOAD_MESSAGE,
+  removeMigratedDataDirSource,
   removeServerDiscovery,
   reorderScenes,
   requireShop,
@@ -183,9 +183,8 @@ function tokensMatch(provided: string | undefined, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-function isAllowedCorsOrigin(origin: string): boolean {
+function isLocalhostOrigin(origin: string): boolean {
   if (!origin) return false;
-  if (origin.startsWith("chrome-extension://")) return true;
   try {
     const parsed = new URL(origin);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -196,6 +195,37 @@ function isAllowedCorsOrigin(origin: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isConfiguredExtensionOrigin(origin: string): boolean {
+  if (!origin.startsWith("chrome-extension://")) return false;
+  const allowedExtId = process.env.OPEN_ETSY_STUDIO_EXTENSION_ID?.trim().toLowerCase();
+  if (!allowedExtId) return false;
+  return origin.toLowerCase() === `chrome-extension://${allowedExtId}`;
+}
+
+function isAllowedCorsOrigin(origin: string): boolean {
+  return isLocalhostOrigin(origin) || isConfiguredExtensionOrigin(origin);
+}
+
+function isAllowedExtensionCorsOrigin(origin: string): boolean {
+  if (!origin) return false;
+  return origin.startsWith("chrome-extension://") || isLocalhostOrigin(origin);
+}
+
+function isAllowedHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return true;
+  const raw = hostHeader.trim().toLowerCase();
+  let hostname: string;
+  if (raw.startsWith("[")) {
+    const closeIdx = raw.indexOf("]");
+    if (closeIdx === -1) return false;
+    hostname = raw.slice(0, closeIdx + 1);
+  } else {
+    const colonIdx = raw.indexOf(":");
+    hostname = colonIdx === -1 ? raw : raw.slice(0, colonIdx);
+  }
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
 }
 
 function extractRawPathname(rawUrl: string): string {
@@ -513,6 +543,7 @@ const storageConfigUpdateSchema = z.object({
   dataDir: z.string().nullable().optional(),
   exportDir: z.string().nullable().optional(),
   mode: z.enum(["copy", "move", "switch"]).optional().default("copy"),
+  overwrite: z.boolean().optional(),
 });
 
 const pickFolderSchema = z.object({
@@ -570,7 +601,6 @@ function pickNativeFolder(
     let args: string[];
 
     if (platform === "win32") {
-      const safeInit = (initialPath ?? "").replace(/'/g, "''");
       const psScript = [
         "Add-Type -AssemblyName System.Windows.Forms",
         "[System.Windows.Forms.Application]::EnableVisualStyles()",
@@ -584,14 +614,12 @@ function pickNativeFolder(
         "$d = New-Object System.Windows.Forms.FolderBrowserDialog",
         "$d.Description = 'Select Open Etsy Studio folder'",
         "$d.ShowNewFolderButton = $true",
-        safeInit ? `if (Test-Path -LiteralPath '${safeInit}') { $d.SelectedPath = '${safeInit}' }` : "",
+        "if ($env:OES_INITIAL_PATH -and (Test-Path -LiteralPath $env:OES_INITIAL_PATH)) { $d.SelectedPath = $env:OES_INITIAL_PATH }",
         "$result = $d.ShowDialog($owner)",
         "$owner.Close()",
         "$owner.Dispose()",
         "if ($result -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }",
-      ]
-        .filter(Boolean)
-        .join("; ");
+      ].join("; ");
       cmd = "powershell.exe";
       args = ["-NoProfile", "-STA", "-Command", psScript];
     } else if (platform === "darwin") {
@@ -649,7 +677,13 @@ function pickNativeFolder(
     }
 
     try {
-      child = spawn(cmd, args, { windowsHide: true });
+      child = spawn(cmd, args, {
+        windowsHide: true,
+        env:
+          platform === "win32"
+            ? { ...process.env, OES_INITIAL_PATH: initialPath ?? "" }
+            : process.env,
+      });
       activePickerChild = child;
       child.stdout?.on("data", (chunk: Buffer) => {
         stdout += chunk.toString("utf8");
@@ -875,19 +909,87 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     if (err instanceof SyntaxError) {
       return c.json({ error: "Invalid JSON request body" }, 400);
     }
-    const message = err instanceof Error ? err.message : "Internal server error";
-    return c.json({ error: message }, 500);
+    console.error("[studio-server] Unhandled error:", err);
+    return c.json({ error: "Internal server error" }, 500);
   });
 
-  app.use(
-    "/api/*",
-    cors({
-      origin: (origin) => (isAllowedCorsOrigin(origin) ? origin : null),
-      allowHeaders: ["Content-Type", "X-Studio-Token", "Accept"],
-      allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      credentials: true,
-    })
-  );
+  app.use("/api/*", async (c, next) => {
+    const hostHeader = c.req.header("host");
+    if (!isAllowedHostHeader(hostHeader)) {
+      return c.json({ error: "Forbidden host header" }, 403);
+    }
+    return next();
+  });
+
+  app.use("/api/*", async (c, next) => {
+    const origin = c.req.header("origin");
+    const pathname = c.req.path;
+    const isExtensionOpenRoute =
+      pathname === "/api/health" || pathname.startsWith("/api/extension/");
+    const allowOrigin =
+      origin &&
+      (isAllowedCorsOrigin(origin) ||
+        (isExtensionOpenRoute && isAllowedExtensionCorsOrigin(origin)));
+    const allowCredentials = Boolean(origin && isAllowedCorsOrigin(origin));
+
+    if (allowOrigin && origin) {
+      c.header("Access-Control-Allow-Origin", origin);
+      c.header("Vary", "Origin");
+      if (allowCredentials) {
+        c.header("Access-Control-Allow-Credentials", "true");
+      }
+      c.header(
+        "Access-Control-Allow-Headers",
+        "Content-Type, X-Studio-Token, Accept"
+      );
+      c.header(
+        "Access-Control-Allow-Methods",
+        isExtensionOpenRoute
+          ? "GET, POST, OPTIONS"
+          : "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+      );
+    }
+
+    if (c.req.method.toUpperCase() === "OPTIONS") {
+      return c.body(null, 204);
+    }
+    return next();
+  });
+
+  app.use("/api/*", async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+      return next();
+    }
+    const providedToken = c.req.header("X-Studio-Token");
+    if (
+      providedToken &&
+      (tokensMatch(providedToken, internalToken) ||
+        tokensMatch(providedToken, getOrCreatePairingToken(db)))
+    ) {
+      return next();
+    }
+    const secFetchSite = c.req.header("sec-fetch-site")?.toLowerCase();
+    if (secFetchSite === "cross-site") {
+      return c.json({ error: "Cross-site state-changing request denied" }, 403);
+    }
+    const origin = c.req.header("origin");
+    if (origin && !isAllowedCorsOrigin(origin)) {
+      return c.json({ error: "Origin not allowed" }, 403);
+    }
+    const contentType = c.req.header("content-type")?.toLowerCase().trim() ?? "";
+    if (
+      contentType &&
+      !contentType.startsWith("application/json") &&
+      !contentType.startsWith("multipart/form-data")
+    ) {
+      return c.json(
+        { error: "Content-Type must be application/json or multipart/form-data" },
+        415
+      );
+    }
+    return next();
+  });
 
   // ------------------------------------------------------------------
   // Health, Status, Setup & Live SSE
@@ -1199,35 +1301,38 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       }
     }
 
-    const savedConfig = writeStudioConfig(patch);
-    if (body.exportDir !== undefined) {
-      runtime.exportDir = savedConfig.exportDir ?? null;
-    }
-
     let migrationResult: {
       copiedDb: boolean;
       copiedAssets: boolean;
       removedSource: boolean;
     } | null = null;
     let swapped = false;
-
-    if (
+    const needsSwap =
       body.dataDir !== undefined &&
-      path.resolve(nextDataDir).toLowerCase() !== path.resolve(runtime.dataDir).toLowerCase()
-    ) {
+      path.resolve(nextDataDir).toLowerCase() !== path.resolve(runtime.dataDir).toLowerCase();
+
+    if (needsSwap) {
       if (!runtime.ownsDb) {
         throw new ValidationError("Cannot hot-swap an externally injected database handle");
       }
       const prevDir = runtime.dataDir;
+      let newDb: StudioDb | null = null;
       closeStudioDb(runtime.db);
       try {
         if (body.mode === "copy" || body.mode === "move") {
-          migrationResult = migrateDataDir(prevDir, nextDataDir, body.mode);
+          migrationResult = migrateDataDir(prevDir, nextDataDir, body.mode, {
+            overwrite: body.overwrite,
+            deferSourceDelete: true,
+          });
         } else {
           fs.mkdirSync(nextDataDir, { recursive: true });
         }
-        const newDb = openStudioDb({ dataDir: nextDataDir });
+        newDb = openStudioDb({ dataDir: nextDataDir });
         const newStore = createAssetStore(nextDataDir);
+        const savedConfig = writeStudioConfig(patch);
+        if (body.exportDir !== undefined) {
+          runtime.exportDir = savedConfig.exportDir ?? null;
+        }
         runtime.dataDir = nextDataDir;
         runtime.db = newDb;
         runtime.assetStore = newStore;
@@ -1235,6 +1340,17 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
         assetStore = newStore;
         dataDir = nextDataDir;
         swapped = true;
+
+        if (body.mode === "move" && migrationResult) {
+          try {
+            migrationResult.removedSource = removeMigratedDataDirSource(prevDir);
+          } catch (cleanupErr) {
+            console.warn(
+              "[studio-server] Failed to remove source data dir after move:",
+              cleanupErr
+            );
+          }
+        }
 
         try {
           removeServerDiscovery(prevDir);
@@ -1252,7 +1368,14 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
           nextDataDir
         );
       } catch (err) {
-        // Re-open the previous DB so the server stays usable if migration fails.
+        if (newDb) {
+          try {
+            closeStudioDb(newDb);
+          } catch {
+            // Best-effort cleanup.
+          }
+        }
+        // Re-open the previous DB so the server stays usable if migration or config write fails.
         const fallbackDb = openStudioDb({ dataDir: prevDir });
         const fallbackStore = createAssetStore(prevDir);
         runtime.db = fallbackDb;
@@ -1260,6 +1383,11 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
         db = fallbackDb;
         assetStore = fallbackStore;
         throw err;
+      }
+    } else {
+      const savedConfig = writeStudioConfig(patch);
+      if (body.exportDir !== undefined) {
+        runtime.exportDir = savedConfig.exportDir ?? null;
       }
     }
 
@@ -1587,6 +1715,16 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
         shopId: detail.product.shop_id,
         productId: detail.product.id,
       });
+      for (const task of detail.tasks) {
+        sseBus.broadcast({
+          type: "task.queued",
+          shopId: task.shop_id,
+          productId: task.product_id,
+          taskId: task.id,
+          payload: { kind: task.kind },
+        });
+        liveBridge.notifyTaskQueued({ shopId: task.shop_id, kind: task.kind });
+      }
       return c.json(
         {
           product: detail.product,
@@ -1672,6 +1810,16 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       shopId: detail.product.shop_id,
       productId: detail.product.id,
     });
+    for (const task of detail.tasks) {
+      sseBus.broadcast({
+        type: "task.queued",
+        shopId: task.shop_id,
+        productId: task.product_id,
+        taskId: task.id,
+        payload: { kind: task.kind },
+      });
+      liveBridge.notifyTaskQueued({ shopId: task.shop_id, kind: task.kind });
+    }
     return c.json(
       {
         product: detail.product,

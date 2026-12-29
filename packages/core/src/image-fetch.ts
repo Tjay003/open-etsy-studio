@@ -1,3 +1,5 @@
+import dns from "node:dns/promises";
+import net from "node:net";
 import { UnsupportedImageSourceError } from "./errors.js";
 import { sniffImageType } from "./uploaded-image.js";
 
@@ -18,6 +20,26 @@ export const MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_REDIRECTS = 4;
 
+function isPrivateIpv4(a: number, b: number): boolean {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+function extractMappedIpv4(host: string): [number, number] | null {
+  const dotted = host.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i);
+  if (dotted) return [Number(dotted[1]), Number(dotted[2])];
+  const hex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (hex) {
+    const high = parseInt(hex[1], 16);
+    return [(high >> 8) & 0xff, high & 0xff];
+  }
+  return null;
+}
+
 function isPrivateHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (
@@ -32,33 +54,53 @@ function isPrivateHostname(hostname: string): boolean {
     return true;
   }
 
-  // IPv6 private/link-local ranges
-  if (
-    host.includes(":") &&
-    (host.startsWith("fc") ||
+  // IPv6 private/link-local/unspecified & IPv4-mapped IPv6 ranges (dotted or hex)
+  if (host.includes(":")) {
+    const mapped = extractMappedIpv4(host);
+    if (mapped) return isPrivateIpv4(mapped[0], mapped[1]);
+    if (
+      host.startsWith("fc") ||
       host.startsWith("fd") ||
       host.startsWith("fe80:") ||
-      host.startsWith("::ffff:127.") ||
-      host.startsWith("::ffff:10.") ||
-      host.startsWith("::ffff:192.168.") ||
-      host.startsWith("::ffff:169.254."))
-  ) {
-    return true;
+      host.startsWith("fe9") ||
+      host.startsWith("fea") ||
+      host.startsWith("feb")
+    ) {
+      return true;
+    }
+    return false;
   }
 
   // IPv4 private/loopback/link-local ranges
   const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4) {
-    const a = Number(ipv4[1]);
-    const b = Number(ipv4[2]);
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
+    return isPrivateIpv4(Number(ipv4[1]), Number(ipv4[2]));
   }
 
   return false;
+}
+
+async function assertResolvedHostIsPublic(rawUrl: string): Promise<void> {
+  const parsed = new URL(rawUrl);
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (isPrivateHostname(host)) {
+    throw new UnsupportedImageSourceError("Image URL must be a public http/https address");
+  }
+  if (net.isIP(host) !== 0) return;
+  let records: Array<{ address: string }>;
+  try {
+    records = await dns.lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new UnsupportedImageSourceError("Could not resolve image host");
+  }
+  if (records.length === 0) {
+    throw new UnsupportedImageSourceError("Could not resolve image host");
+  }
+  for (const record of records) {
+    if (isPrivateHostname(record.address)) {
+      throw new UnsupportedImageSourceError("Image URL resolves to a private network address");
+    }
+  }
 }
 
 /** True when `url` is an `https:` URL on an allowlisted AliExpress supplier CDN host. */
@@ -166,6 +208,8 @@ export async function downloadRemoteImage(
           : "Image URL must be a public http/https address"
       );
     }
+
+    await assertResolvedHostIsPublic(url);
 
     const headers: Record<string, string> = {
       "User-Agent":

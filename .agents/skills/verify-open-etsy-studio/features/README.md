@@ -42,3 +42,4 @@ Each feature file starts with an H1 title and one paragraph describing user-visi
 - [Harvest and catalog](./harvest-and-catalog.md) covers manual product creation on `/harvest` and filtering/opening products on `/catalog`.
 - [Studio notebook](./studio-notebook.md) covers the Copy & SEO tab, sticky `Save Draft` / `Approve` / `Pack (.zip)` bar, SEO scorecard, and Scenes & Prompts tab.
 - [Photo cleaner and export](./photo-cleaner-and-export.md) covers `/scrubber` metadata cleaning and `/sheets` approved queue & export controls.
+- [Agent and storage](./agent-and-storage.md) covers `/agent` live agent heartbeat, PC storage/export folder status, Live Session Bridge & MCP snippets, `studio-cli` examples, and Chrome extension instructions.

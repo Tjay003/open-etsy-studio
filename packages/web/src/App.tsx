@@ -22,6 +22,7 @@ function StudioRouter() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
+  const [lastEvent, setLastEvent] = useState<StudioEventPayload | null>(null);
   const { toast, showToast, dismissToast } = useToast();
 
   const refreshStatus = useCallback(async () => {
@@ -41,7 +42,8 @@ function StudioRouter() {
   }, [refreshStatus]);
 
   const handleEvent = useCallback(
-    (_event: StudioEventPayload) => {
+    (event: StudioEventPayload) => {
+      setLastEvent(event);
       setRefreshToken((n) => n + 1);
       void refreshStatus();
     },
@@ -161,6 +163,7 @@ function StudioRouter() {
                 agentListening={agentListening}
                 agentName={agentName}
                 refreshToken={refreshToken}
+                lastEvent={lastEvent}
                 onToast={showToast}
               />
             }
@@ -175,6 +178,7 @@ function StudioRouter() {
                 agentListening={agentListening}
                 agentName={agentName}
                 refreshToken={refreshToken}
+                lastEvent={lastEvent}
                 onToast={showToast}
               />
             }

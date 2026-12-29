@@ -1,19 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  Bot,
   Check,
   CheckSquare,
+  ChevronDown,
   Copy,
   Download,
   FolderOutput,
   ListChecks,
   Loader2,
   Minus,
+  MoreHorizontal,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
   buildListingExportZip,
@@ -61,6 +64,32 @@ const FILTER_OPTIONS: Array<{
   { key: "trashed", label: "Trash", countKey: "trashed" },
 ];
 
+const GENERATE_MODES: Array<{
+  kind: AgentTaskKind;
+  label: string;
+  shortLabel: string;
+  hint: string;
+}> = [
+  {
+    kind: "listing.full",
+    label: "$0 Copy + Scenes",
+    shortLabel: "Copy + I2I ($0)",
+    hint: "Draft SEO copy + generate clean scenes",
+  },
+  {
+    kind: "scene.prompts",
+    label: "Copy + Prompt Pack",
+    shortLabel: "Copy + Prompts",
+    hint: "Draft copy + ready-to-paste Flow prompts",
+  },
+  {
+    kind: "copywriting.create",
+    label: "Copywriting Only",
+    shortLabel: "Copy Only",
+    hint: "Title, tags, category & description",
+  },
+];
+
 export function CatalogPage({
   shops,
   activeShop,
@@ -82,7 +111,9 @@ export function CatalogPage({
   });
   const [loading, setLoading] = useState(true);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [queueKind, setQueueKind] = useState<AgentTaskKind>("copywriting.create");
+  const [queueKind, setQueueKind] = useState<AgentTaskKind>("listing.full");
+  const [splitMenuOpen, setSplitMenuOpen] = useState(false);
+  const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [savingDisk, setSavingDisk] = useState(false);
   const [batchUploadOpen, setBatchUploadOpen] = useState(false);
@@ -94,17 +125,21 @@ export function CatalogPage({
     productIds: string[];
   } | null>(null);
   const [confirmPending, setConfirmPending] = useState(false);
+  const prevRefreshTokenRef = useRef(refreshToken);
+  const splitMenuRef = useRef<HTMLDivElement>(null);
+  const bulkMenuRef = useRef<HTMLDivElement>(null);
+  const activeShopId = activeShop?.id ?? null;
 
-  const loadProducts = useCallback(async () => {
-    if (!activeShop) {
+  const loadProducts = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!activeShopId) {
       setProducts([]);
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!opts?.silent) setLoading(true);
     try {
       const res = await studioApi.listProducts({
-        shopId: activeShop.id,
+        shopId: activeShopId,
         status: statusFilter,
         search,
       });
@@ -117,17 +152,52 @@ export function CatalogPage({
         detail: err instanceof Error ? err.message : "Server unreachable.",
       });
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
-  }, [activeShop, statusFilter, search, onToast]);
+  }, [activeShopId, statusFilter, search, onToast]);
 
   useEffect(() => {
     void loadProducts();
-  }, [loadProducts, refreshToken]);
+  }, [loadProducts]);
+
+  useEffect(() => {
+    if (prevRefreshTokenRef.current === refreshToken) return;
+    prevRefreshTokenRef.current = refreshToken;
+    void loadProducts({ silent: true });
+  }, [refreshToken, loadProducts]);
 
   useEffect(() => {
     setSelectedIds((prev) => prev.filter((id) => products.some((p) => p.id === id)));
   }, [products]);
+
+  useEffect(() => {
+    if (selectedIds.length === 0) setBulkMenuOpen(false);
+  }, [selectedIds.length]);
+
+  useEffect(() => {
+    if (!splitMenuOpen && !bulkMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (splitMenuOpen && splitMenuRef.current && !splitMenuRef.current.contains(target)) {
+        setSplitMenuOpen(false);
+      }
+      if (bulkMenuOpen && bulkMenuRef.current && !bulkMenuRef.current.contains(target)) {
+        setBulkMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSplitMenuOpen(false);
+        setBulkMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [splitMenuOpen, bulkMenuOpen]);
 
   const needsFlowCount = useMemo(
     () =>
@@ -149,16 +219,19 @@ export function CatalogPage({
     () => visibleProducts.filter((p) => selectedIds.includes(p.id)),
     [visibleProducts, selectedIds],
   );
+  const unbuiltProducts = useMemo(
+    () => visibleProducts.filter((p) => !p.trashed_at && !p.latestDraft),
+    [visibleProducts],
+  );
   const selectedCount = selectedProducts.length;
+  const smartTargetIds = useMemo(
+    () => (selectedCount > 0 ? selectedIds : unbuiltProducts.map((p) => p.id)),
+    [selectedCount, selectedIds, unbuiltProducts],
+  );
+  const activeModeMeta =
+    GENERATE_MODES.find((m) => m.kind === queueKind) ?? GENERATE_MODES[0];
   const allSelected = visibleProducts.length > 0 && selectedCount === visibleProducts.length;
   const partiallySelected = selectedCount > 0 && !allSelected;
-  const hasBuiltRecords = useMemo(
-    () =>
-      products.some(
-        (p) => Boolean(p.latestDraft) || (p.sceneCount ?? 0) > 0 || Boolean(p.hasPromptPack),
-      ),
-    [products],
-  );
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -311,24 +384,25 @@ export function CatalogPage({
     }
   };
 
-  const handleQueueForAgent = async () => {
-    if (!activeShop || selectedIds.length === 0) return;
+  const handleQueueSelectedOrUnbuilt = async () => {
+    if (!activeShop || smartTargetIds.length === 0) return;
     try {
       await studioApi.enqueueTasks({
         shopId: activeShop.id,
-        productIds: selectedIds,
+        productIds: smartTargetIds,
         kind: queueKind,
       });
       onToast({
         tone: "ok",
         title: agentListening
-          ? `Sent ${selectedIds.length} product(s) to live agent`
-          : `Queued ${selectedIds.length} product(s)`,
+          ? `Sent ${smartTargetIds.length} product(s) to live agent`
+          : `Queued ${smartTargetIds.length} product(s)`,
         detail: agentListening
           ? "Your connected agent session is picking them up automatically."
           : "Your connected AI agent can pick them up via MCP or studio-cli.",
       });
-      setSelectedIds([]);
+      if (selectedCount > 0) setSelectedIds([]);
+      setSplitMenuOpen(false);
     } catch (err: unknown) {
       onToast({
         tone: "error",
@@ -444,18 +518,126 @@ export function CatalogPage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setBatchUploadOpen(true)}
-            className="btn-secondary min-h-[38px] text-xs"
+            onClick={onOpenQueue}
+            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-full border border-hair bg-card px-3 text-xs font-semibold text-ink hover:border-line"
+            title="Open agent task queue"
           >
-            <Upload size={14} aria-hidden="true" />
-            <span>Batch Upload Scenes</span>
-          </button>
-          <button type="button" onClick={onOpenQueue} className="btn-secondary min-h-[38px] text-xs">
-            <ListChecks size={14} aria-hidden="true" />
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                agentListening ? "bg-live animate-pulse" : "bg-muted"
+              }`}
+              aria-hidden="true"
+            />
+            <ListChecks size={13} aria-hidden="true" />
             <span>Queue</span>
           </button>
+
+          <div ref={splitMenuRef} className="relative inline-flex">
+            <button
+              type="button"
+              data-testid="catalog-smart-generate-btn"
+              disabled={smartTargetIds.length === 0}
+              onClick={() => void handleQueueSelectedOrUnbuilt()}
+              className="btn-secondary min-h-[38px] rounded-r-none border-r-0 px-3 text-xs disabled:opacity-50"
+              title={
+                selectedCount > 0
+                  ? `Run ${activeModeMeta.label} on ${selectedCount} selected product(s)`
+                  : smartTargetIds.length > 0
+                    ? `Run ${activeModeMeta.label} on ${smartTargetIds.length} unbuilt product(s)`
+                    : "All visible products already have copy — select rows to re-run"
+              }
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              <span>
+                {activeModeMeta.shortLabel} ({smartTargetIds.length})
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="catalog-smart-menu-btn"
+              aria-label="Generate mode and photo pack tools"
+              aria-haspopup="menu"
+              aria-expanded={splitMenuOpen}
+              onClick={() => setSplitMenuOpen((o) => !o)}
+              className="btn-secondary min-h-[38px] rounded-l-none px-2 text-xs"
+            >
+              <ChevronDown size={14} aria-hidden="true" />
+            </button>
+
+            {splitMenuOpen && (
+              <div
+                role="menu"
+                data-testid="catalog-smart-popover"
+                className="absolute right-0 top-full z-40 mt-2 w-64 rounded-card border-2 border-line bg-card p-1.5 shadow-hard-md"
+              >
+                <div className="mono-head px-2.5 pb-1 pt-1.5 text-[10px] text-muted">
+                  Choose Generate Mode
+                </div>
+                {GENERATE_MODES.map((mode) => {
+                  const active = queueKind === mode.kind;
+                  return (
+                    <button
+                      key={mode.kind}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => {
+                        setQueueKind(mode.kind);
+                        setSplitMenuOpen(false);
+                      }}
+                      className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-control px-2.5 py-2 text-left text-xs transition ${
+                        active ? "bg-accent-soft text-ink" : "text-ink hover:bg-bg-2"
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block font-bold">{mode.label}</span>
+                        <span className="block text-[11px] text-muted">{mode.hint}</span>
+                      </span>
+                      {active && <Check size={14} className="mt-0.5 shrink-0 text-accent-text" />}
+                    </button>
+                  );
+                })}
+
+                <div className="my-1.5 border-t border-hair" />
+                <div className="mono-head px-2.5 pb-1 pt-0.5 text-[10px] text-muted">
+                  Photo Pack Tools
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={selectedCount === 0 || exporting}
+                  onClick={() => {
+                    setSplitMenuOpen(false);
+                    void handleExportZip();
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-control px-2.5 py-2 text-left text-xs font-semibold text-ink hover:bg-bg-2 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Download size={13} aria-hidden="true" />
+                    <span>Flow ZIP ({selectedCount})</span>
+                  </span>
+                  {selectedCount === 0 && (
+                    <span className="text-[10px] font-normal text-muted">Select rows</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setSplitMenuOpen(false);
+                    setBatchUploadOpen(true);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-control px-2.5 py-2 text-left text-xs font-semibold text-ink hover:bg-bg-2"
+                >
+                  <Upload size={13} aria-hidden="true" />
+                  <span>Upload Scenes</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <Link to="/harvest" className="btn-primary min-h-[38px] text-xs">
-            + Add Product
+            + Add Products
           </Link>
         </div>
       </header>
@@ -508,7 +690,7 @@ export function CatalogPage({
           data-testid="catalog-select-all-btn"
           aria-checked={allSelected ? true : partiallySelected ? "mixed" : false}
           aria-label="Select all products"
-          disabled={products.length === 0}
+          disabled={visibleProducts.length === 0}
           onClick={toggleSelectAll}
           className="inline-flex min-h-[34px] cursor-pointer items-center gap-2 rounded-control border border-hair bg-card px-3 text-xs font-bold text-ink hover:border-line disabled:opacity-50"
         >
@@ -520,21 +702,11 @@ export function CatalogPage({
             ) : null}
           </span>
           <span>
-            {allSelected ? `Deselect all (${selectedCount})` : `Select all (${products.length})`}
+            {allSelected
+              ? `Deselect all (${selectedCount})`
+              : `Select all (${visibleProducts.length})`}
           </span>
         </button>
-
-        {selectedCount === 0 && hasBuiltRecords && statusFilter !== "trashed" && (
-          <button
-            type="button"
-            data-testid="catalog-reset-built-btn"
-            onClick={() => setConfirmState({ mode: "reset", productIds: [] })}
-            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-control border border-hair bg-card px-3 text-xs font-semibold text-muted hover:border-line hover:text-ink"
-          >
-            <RotateCcw size={13} aria-hidden="true" />
-            <span>Reset Built</span>
-          </button>
-        )}
       </div>
 
       {loading ? (
@@ -591,14 +763,25 @@ export function CatalogPage({
       {selectedCount > 0 && (
         <div
           data-testid="catalog-floating-bulk-bar"
-          className="fixed bottom-4 left-1/2 z-30 flex w-[calc(100vw-2rem)] max-w-4xl -translate-x-1/2 flex-wrap items-center gap-2 rounded-card border-2 border-line bg-card p-3 shadow-hard-lg"
+          className="sticky bottom-4 z-30 flex w-full flex-wrap items-center justify-between gap-2 rounded-card border-2 border-line bg-card px-3 py-2.5 shadow-hard-sm"
         >
-          <span className="chip border-line bg-accent text-accent-on">
-            {selectedCount} selected
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="chip border-line bg-accent text-accent-on">
+              {selectedCount} selected
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              aria-label="Clear selection"
+              className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-control px-2 text-xs font-semibold text-muted hover:bg-bg-2 hover:text-ink"
+            >
+              <X size={13} aria-hidden="true" />
+              <span>Clear</span>
+            </button>
+          </div>
 
           {statusFilter === "trashed" ? (
-            <>
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => void handleTrashBulk(selectedIds, false)}
@@ -615,62 +798,27 @@ export function CatalogPage({
                 <Trash2 size={13} aria-hidden="true" />
                 <span>Delete forever</span>
               </button>
-            </>
+            </div>
           ) : (
-            <>
-              <select
-                value={queueKind}
-                onChange={(e) => setQueueKind(e.target.value as AgentTaskKind)}
-                aria-label="Task kind"
-                className="h-[34px] rounded-control border border-line bg-bg px-2 text-xs font-semibold text-ink"
-              >
-                <option value="copywriting.create">Copy</option>
-                <option value="listing.full">Copy + Scenes</option>
-                <option value="listing.audit">Audit</option>
-              </select>
-              <button
-                type="button"
-                onClick={() => void handleQueueForAgent()}
-                className="btn-primary min-h-[34px] px-3 text-xs"
-              >
-                <Bot size={13} aria-hidden="true" />
-                <span>{agentListening ? "Run with Live Agent" : "Queue for Agent"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCopyPrompt()}
-                className="btn-secondary min-h-[34px] px-3 text-xs"
-              >
-                <Copy size={13} aria-hidden="true" />
-                <span>Copy Agent Prompt</span>
-              </button>
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 disabled={exporting}
                 onClick={() => void handleExportZip()}
-                className="btn-secondary min-h-[34px] px-3 text-xs"
+                className="btn-primary min-h-[34px] px-3 text-xs"
               >
                 {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
                 <span>Export (.zip)</span>
               </button>
-              {exportDir && (
+              {shops.length > 1 && (
                 <button
                   type="button"
-                  disabled={savingDisk}
-                  onClick={() => void handleSaveToDisk()}
+                  onClick={() => setCopyModalOpen(true)}
                   className="btn-secondary min-h-[34px] px-2.5 text-xs"
                 >
-                  {savingDisk ? <Loader2 size={13} className="animate-spin" /> : <FolderOutput size={13} />}
-                  <span>Save to Disk</span>
+                  Copy to Shop…
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => void handleBulkApprove()}
-                className="btn-secondary min-h-[34px] px-2.5 text-xs"
-              >
-                Approve Drafts
-              </button>
               <button
                 type="button"
                 onClick={() => void handleListedBulk(selectedIds, true)}
@@ -687,20 +835,93 @@ export function CatalogPage({
               </button>
               <button
                 type="button"
-                onClick={() => setCopyModalOpen(true)}
-                className="btn-secondary min-h-[34px] px-2.5 text-xs"
-              >
-                Copy to Shop
-              </button>
-              <button
-                type="button"
                 onClick={() => void handleTrashBulk(selectedIds, true)}
                 className="btn min-h-[34px] border-danger-fg bg-danger-bg px-2.5 text-xs text-danger-fg"
               >
                 <Trash2 size={13} aria-hidden="true" />
-                <span>Trash</span>
+                <span>Trash ({selectedCount})</span>
               </button>
-            </>
+
+              <div ref={bulkMenuRef} className="relative">
+                <button
+                  type="button"
+                  data-testid="catalog-bulk-more-btn"
+                  aria-label="More bulk actions"
+                  aria-haspopup="menu"
+                  aria-expanded={bulkMenuOpen}
+                  onClick={() => setBulkMenuOpen((o) => !o)}
+                  className="btn-secondary min-h-[34px] px-2 text-xs"
+                >
+                  <MoreHorizontal size={15} aria-hidden="true" />
+                </button>
+
+                {bulkMenuOpen && (
+                  <div
+                    role="menu"
+                    data-testid="catalog-bulk-more-menu"
+                    className="absolute bottom-full right-0 z-40 mb-2 w-52 rounded-card border-2 border-line bg-card p-1.5 shadow-hard-md"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setBulkMenuOpen(false);
+                        void handleBulkApprove();
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-control px-2.5 py-2 text-left text-xs font-semibold text-ink hover:bg-bg-2"
+                    >
+                      <CheckSquare size={13} aria-hidden="true" />
+                      <span>Approve Drafts</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setBulkMenuOpen(false);
+                        void handleCopyPrompt();
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-control px-2.5 py-2 text-left text-xs font-semibold text-ink hover:bg-bg-2"
+                    >
+                      <Copy size={13} aria-hidden="true" />
+                      <span>Copy Agent Prompt</span>
+                    </button>
+                    {exportDir && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={savingDisk}
+                        onClick={() => {
+                          setBulkMenuOpen(false);
+                          void handleSaveToDisk();
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-control px-2.5 py-2 text-left text-xs font-semibold text-ink hover:bg-bg-2 disabled:opacity-50"
+                      >
+                        {savingDisk ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <FolderOutput size={13} aria-hidden="true" />
+                        )}
+                        <span>Save to Disk</span>
+                      </button>
+                    )}
+                    <div className="my-1 border-t border-hair" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="catalog-reset-built-btn"
+                      onClick={() => {
+                        setBulkMenuOpen(false);
+                        setConfirmState({ mode: "reset", productIds: selectedIds });
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-control px-2.5 py-2 text-left text-xs font-semibold text-danger-fg hover:bg-danger-bg"
+                    >
+                      <RotateCcw size={13} aria-hidden="true" />
+                      <span>Reset Built</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
           )}
         </div>
       )}

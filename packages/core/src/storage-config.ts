@@ -216,6 +216,36 @@ function isSameOrInside(parent: string, child: string): boolean {
   );
 }
 
+export interface MigrateDataDirOptions {
+  /** Allow overwriting an existing `studio.db` in the destination folder. */
+  overwrite?: boolean;
+  /** Keep source files intact so caller can verify DB open + commit config before deleting. */
+  deferSourceDelete?: boolean;
+}
+
+/**
+ * Deletes `studio.db` (plus WAL/SHM sidecars) and `assets/` from a migrated source folder.
+ * Caller MUST verify the destination database opens and persist config before calling.
+ */
+export function removeMigratedDataDirSource(fromDir: string): boolean {
+  const src = path.resolve(fromDir);
+  const srcDb = path.join(src, "studio.db");
+  const srcAssets = path.join(src, "assets");
+  let removed = false;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const file = srcDb + suffix;
+    if (fs.existsSync(file)) {
+      fs.unlinkSync(file);
+      removed = true;
+    }
+  }
+  if (fs.existsSync(srcAssets)) {
+    fs.rmSync(srcAssets, { recursive: true, force: true });
+    removed = true;
+  }
+  return removed;
+}
+
 /**
  * Copies or moves `studio.db` and `assets/` from `fromDir` to `toDir`.
  * Caller MUST close any open SQLite handle on `fromDir` before calling.
@@ -223,7 +253,8 @@ function isSameOrInside(parent: string, child: string): boolean {
 export function migrateDataDir(
   fromDir: string,
   toDir: string,
-  mode: "copy" | "move"
+  mode: "copy" | "move",
+  options: MigrateDataDirOptions = {}
 ): { copiedDb: boolean; copiedAssets: boolean; removedSource: boolean } {
   const src = path.resolve(fromDir);
   const dst = path.resolve(toDir);
@@ -238,10 +269,16 @@ export function migrateDataDir(
     throw new ValidationError("Cannot move data into a parent of the current data folder");
   }
 
-  fs.mkdirSync(dst, { recursive: true });
-
   const srcDb = path.join(src, "studio.db");
   const dstDb = path.join(dst, "studio.db");
+  if (fs.existsSync(srcDb) && fs.existsSync(dstDb) && !options.overwrite) {
+    throw new ValidationError(
+      "Destination folder already contains studio.db. Choose an empty folder or enable overwrite."
+    );
+  }
+
+  fs.mkdirSync(dst, { recursive: true });
+
   let copiedDb = false;
   if (fs.existsSync(srcDb)) {
     for (const suffix of ["-wal", "-shm"]) {
@@ -272,16 +309,8 @@ export function migrateDataDir(
   }
 
   let removedSource = false;
-  if (mode === "move") {
-    for (const suffix of ["", "-wal", "-shm"]) {
-      const file = srcDb + suffix;
-      if (fs.existsSync(file)) {
-        fs.unlinkSync(file);
-      }
-    }
-    if (fs.existsSync(srcAssets)) {
-      fs.rmSync(srcAssets, { recursive: true, force: true });
-    }
+  if (mode === "move" && !options.deferSourceDelete) {
+    removeMigratedDataDirSource(src);
     removedSource = true;
   }
 

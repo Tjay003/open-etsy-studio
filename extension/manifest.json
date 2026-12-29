@@ -60,9 +60,7 @@
     "https://*.alicdn.com/*",
     "https://*.aliexpress-media.com/*",
     "https://*.aliexpress.com/*",
-    "https://*.aliexpress.us/*",
-    "https://*/*",
-    "http://*/*"
+    "https://*.aliexpress.us/*"
   ],
   "externally_connectable": {
     "matches": [
