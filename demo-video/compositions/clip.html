@@ -1,0 +1,77 @@
+<template>
+  <style>
+      @font-face{font-family:"Space Grotesk";src:url("assets/fonts/SpaceGrotesk.woff2") format("woff2");font-weight:300 700}
+      @font-face{font-family:"JetBrains Mono";src:url("assets/fonts/JetBrainsMono.woff2") format("woff2");font-weight:100 800}
+      #root{position:absolute;inset:0;overflow:hidden;font-family:"Space Grotesk",sans-serif;font-weight:700;letter-spacing:-0.03em;color:#18181b}
+      .full{position:absolute;left:0;top:0;width:1920px;height:1080px}
+      .slab{position:absolute;left:96px;bottom:84px;background:#18181b;color:#fff;font-size:68px;line-height:1.05;padding:24px 36px 28px;white-space:nowrap}
+      .app{position:absolute;left:0;top:0;width:1920px;transform-origin:0 0}
+      .app img{position:absolute;left:0;top:0;width:1920px;display:block}
+      .cursor{position:absolute;left:0;top:0;width:76px;height:76px;transform-origin:12px 8px}
+      #root{background:#2f4a45}
+      #clip-h{position:absolute;left:96px;top:56px;color:#fff;font-size:120px;line-height:.95}
+      .ph{position:absolute;width:280px;height:280px}
+      #clip-panel{position:absolute;left:1360px;top:40px;width:543px;height:1000px;overflow:hidden;box-shadow:14px 14px 0 #18181b}
+      #clip-panel img{position:absolute;left:0;top:0;width:543px;height:1000px}
+      #clip-sheet{position:absolute;left:0;top:0;width:1920px;height:1080px;background:#e7e0d2}
+      #clip-sheetimg{position:absolute;left:0;top:300px;width:1920px;height:640px}
+      #clip-size{position:absolute;left:334px;top:309px;width:303px;height:303px}
+      #clip-h2{position:absolute;left:60px;top:92px;font-size:120px;line-height:1}
+  </style>
+  <div id="root" data-composition-id="clip" data-width="1920" data-height="1080">
+    <div id="clip-h">Clip the<br />supplier photos</div>
+    <div id="clip-panel"><img id="clip-p1" src="assets/ui/x1.webp" alt="" /><img id="clip-p3" src="assets/ui/x3.webp" alt="" /></div>
+    <img class="ph" id="clip-f0" src="assets/photos/supa.jpg" alt="" style="left:96px;top:330px" />
+    <img class="ph" id="clip-f1" src="assets/photos/supb.jpg" alt="" style="left:396px;top:330px" />
+    <img class="ph" id="clip-f2" src="assets/photos/supc.jpg" alt="" style="left:696px;top:330px" />
+    <img class="ph" id="clip-f3" src="assets/photos/size.jpg" alt="" style="left:996px;top:330px" />
+    <img class="ph" id="clip-f4" src="assets/photos/supm.jpg" alt="" style="left:96px;top:630px" />
+    <img class="ph" id="clip-f5" src="assets/photos/supf.jpg" alt="" style="left:396px;top:630px" />
+    <img class="ph" id="clip-f6" src="assets/photos/supg.jpg" alt="" style="left:696px;top:630px" />
+    <img class="ph" id="clip-f7" src="assets/photos/supb2.jpg" alt="" style="left:996px;top:630px" />
+    <img class="ph" id="clip-f8" src="assets/photos/supt.jpg" alt="" style="left:246px;top:930px" />
+    <img class="ph" id="clip-f9" src="assets/photos/supk.jpg" alt="" style="left:546px;top:930px" />
+    <img class="ph" id="clip-f10" src="assets/photos/supd.jpg" alt="" style="left:846px;top:930px" />
+    <img class="ph" id="clip-f11" src="assets/photos/supe.jpg" alt="" style="left:1146px;top:930px" />
+    <div id="clip-sheet">
+      <img id="clip-sheetimg" src="assets/ui/contact.jpg" alt="" />
+      <img id="clip-size" src="assets/photos/size.jpg" alt="" />
+      <div id="clip-h2">Your agent studies one sheet</div>
+    </div>
+    <div class="slab" id="clip-s2">Sizes read from the chart</div>
+    <svg class="cursor" id="clip-cursor" viewBox="0 0 38 38"><path d="M6 4 L6 29 L12.6 23.2 L16.8 33 L21.8 30.8 L17.6 21.3 L26.4 20.6 Z" fill="#18181b" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/></svg>
+  </div>
+  <script>
+    (() => {
+      const { Q, lvl, view, at, slab, type, click, comb } = window.KIT;
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#clip-h", { x: 500 }, { x: 0, duration: 0.5, ease: "expo.out" }, 0);
+      tl.fromTo("#clip-panel", { x: 760 }, { x: 0, duration: 0.6, ease: "expo.out" }, 0.08);
+      gsap.set("#clip-p3", { opacity: 0 });
+      const P = 543 / 440;
+      for (let i = 0; i < 12; i++) {
+        const el = document.getElementById("clip-f" + i);
+        const x0 = parseFloat(el.style.left), y0 = parseFloat(el.style.top);
+        tl.fromTo(`#clip-f${i}`, { x: 900, rotation: 0 }, { x: 0, rotation: (i * 37 % 7) - 3, duration: 0.5, ease: "expo.out" }, 0.05 + i * 0.03);
+        const col = i % 3, row = (i / 3) | 0;
+        const tx = 1360 + (28 + col * 130.6 + 61) * P, ty = 40 + (229 + row * 130.6 + 61) * P;
+        tl.to(`#clip-f${i}`, { x: tx - x0 - 140, y: ty - y0 - 140, scale: 0.54, rotation: 0, duration: 0.42, ease: "power3.inOut" }, 1.9 * Q + i * 0.055);
+      }
+      tl.set("#clip-p3", { opacity: 1 }, 4.6 * Q);
+      tl.set(".ph", { opacity: 0 }, 4.6 * Q);
+      tl.fromTo("#clip-cursor", { x: 1000, y: 1180 }, { x: 1690, y: 992, duration: 0.6, ease: "power3.out" }, 4.2 * Q);
+      click(tl, "#clip-cursor", 5.5 * Q);
+      // the click opens the contact sheet out of the button
+      const o = { r: 0 };
+      gsap.set("#clip-sheet", { clipPath: "circle(0px at 1640px 1000px)" });
+      tl.to("#clip-sheet", { clipPath: "circle(2300px at 1640px 1000px)", duration: 0.45, ease: "power2.in" }, 5.5 * Q + 0.03);
+      tl.set("#clip-cursor", { opacity: 0 }, 5.5 * Q + 0.3);
+      // pull the size chart off the sheet
+      tl.to("#clip-size", { x: 1920 - 334 - 1010, y: 60 - 309, width: 960, height: 960, duration: 0.55, ease: "power3.inOut" }, 8.9 * Q - 0.2);
+      tl.set("#clip-h2", { opacity: 0 }, 8.9 * Q);
+      tl.to("#clip-sheetimg", { x: -700, duration: 0.55, ease: "power3.inOut" }, 8.9 * Q - 0.2);
+      slab(tl, "#clip-s2", 9.0 * Q);
+      window.__timelines["clip"] = tl;
+    })();
+  </script>
+</template>

@@ -1,0 +1,53 @@
+<template>
+  <style>
+      @font-face{font-family:"Space Grotesk";src:url("assets/fonts/SpaceGrotesk.woff2") format("woff2");font-weight:300 700}
+      @font-face{font-family:"JetBrains Mono";src:url("assets/fonts/JetBrainsMono.woff2") format("woff2");font-weight:100 800}
+      #root{position:absolute;inset:0;overflow:hidden;font-family:"Space Grotesk",sans-serif;font-weight:700;letter-spacing:-0.03em;color:#18181b}
+      .full{position:absolute;left:0;top:0;width:1920px;height:1080px}
+      .slab{position:absolute;left:96px;bottom:84px;background:#18181b;color:#fff;font-size:68px;line-height:1.05;padding:24px 36px 28px;white-space:nowrap}
+      .app{position:absolute;left:0;top:0;width:1920px;transform-origin:0 0}
+      .app img{position:absolute;left:0;top:0;width:1920px;display:block}
+      .cursor{position:absolute;left:0;top:0;width:76px;height:76px;transform-origin:12px 8px}
+      #root{background:#f7f3ec}
+
+  </style>
+  <div id="root" data-composition-id="copy" data-width="1920" data-height="1080">
+    <div class="app" id="copy-app">
+      <img id="copy-0" src="assets/ui/c0.webp" alt="" />
+      <img id="copy-1" src="assets/ui/c1.webp" alt="" />
+      <img id="copy-3" src="assets/ui/c3.webp" alt="" />
+      <img id="copy-5" src="assets/ui/c5.webp" alt="" />
+    </div>
+    <div class="slab" id="copy-s1">One click<br />for the copy</div>
+    <div class="slab" id="copy-s2">Title, category,<br />description, tags</div>
+    <div class="slab" id="copy-s3">Scored on 8 checks<br />before you post</div>
+    <svg class="cursor" id="copy-cursor" viewBox="0 0 38 38"><path d="M6 4 L6 29 L12.6 23.2 L16.8 33 L21.8 30.8 L17.6 21.3 L26.4 20.6 Z" fill="#18181b" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/></svg>
+  </div>
+  <script>
+    (() => {
+      const { Q, lvl, view, at, slab, type, click, comb } = window.KIT;
+      const tl = gsap.timeline({ paused: true });
+      const wide = view(720, 405, 1), gen = view(1130, 210, 1.7), form = view(1010, 330, 1.55), score = view(1010, 380, 1.55);
+      gsap.set("#copy-app", wide);
+      gsap.set(["#copy-1", "#copy-5"], { opacity: 0 });
+      gsap.set("#copy-3", { clipPath: "inset(0% 0% 100% 0%)" });
+      const g = at(gen, 1250, 192);
+      tl.to("#copy-app", { ...gen, duration: 0.55, ease: "power3.inOut" }, 0.12);
+      tl.fromTo("#copy-cursor", { x: 700, y: 1140 }, { x: g.x, y: g.y, duration: 0.8, ease: "power3.out" }, 0.15);
+      slab(tl, "#copy-s1", 0.3, 4 * Q);
+      click(tl, "#copy-cursor", 2 * Q);
+      tl.set("#copy-1", { opacity: 1 }, 2 * Q + 0.03);
+      tl.to("#copy-app", { ...wide, duration: 0.45, ease: "power3.inOut" }, 2 * Q + 0.15);
+      tl.to("#copy-cursor", { x: 2000, y: 800, duration: 0.4, ease: "power3.in" }, 2 * Q + 0.2);
+      tl.to("#copy-app", { ...form, duration: 0.5, ease: "power3.inOut" }, 4 * Q - 0.1);
+      tl.to("#copy-3", { clipPath: "inset(0% 0% 0% 0%)", duration: 0.75, ease: "power1.inOut" }, 4 * Q);
+      slab(tl, "#copy-s2", 4.4 * Q, 8 * Q);
+      // scroll down to the scorecard
+      tl.set("#copy-5", { opacity: 1 }, 8 * Q);
+      tl.fromTo("#copy-5", { y: 760 }, { y: 0, duration: 0.45, ease: "expo.out", immediateRender: false }, 8 * Q);
+      tl.to("#copy-3", { y: -760, duration: 0.45, ease: "expo.out" }, 8 * Q);
+      slab(tl, "#copy-s3", 8.3 * Q);
+      window.__timelines["copy"] = tl;
+    })();
+  </script>
+</template>

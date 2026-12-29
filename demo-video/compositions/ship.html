@@ -1,0 +1,48 @@
+<template>
+  <style>
+      @font-face{font-family:"Space Grotesk";src:url("assets/fonts/SpaceGrotesk.woff2") format("woff2");font-weight:300 700}
+      @font-face{font-family:"JetBrains Mono";src:url("assets/fonts/JetBrainsMono.woff2") format("woff2");font-weight:100 800}
+      #root{position:absolute;inset:0;overflow:hidden;font-family:"Space Grotesk",sans-serif;font-weight:700;letter-spacing:-0.03em;color:#18181b}
+      .full{position:absolute;left:0;top:0;width:1920px;height:1080px}
+      .slab{position:absolute;left:96px;bottom:84px;background:#18181b;color:#fff;font-size:68px;line-height:1.05;padding:24px 36px 28px;white-space:nowrap}
+      .app{position:absolute;left:0;top:0;width:1920px;transform-origin:0 0}
+      .app img{position:absolute;left:0;top:0;width:1920px;display:block}
+      .cursor{position:absolute;left:0;top:0;width:76px;height:76px;transform-origin:12px 8px}
+      #root{background:#f7f3ec}
+
+  </style>
+  <div id="root" data-composition-id="ship" data-width="1920" data-height="1080">
+    <div class="app" id="ship-app">
+      <img id="ship-e0" src="assets/ui/e0.webp" alt="" />
+      <img id="ship-e1" src="assets/ui/e1.webp" alt="" />
+    </div>
+    <div class="app" id="ship-cat">
+      <img id="ship-c2" src="assets/ui/cat2.webp" alt="" />
+      <img id="ship-c3" src="assets/ui/cat3.webp" alt="" />
+    </div>
+    <div class="slab" id="ship-s1">Metadata stripped,<br />listing zipped</div>
+    <div class="slab" id="ship-s2">Priced, tracked, posted</div>
+    <svg class="cursor" id="ship-cursor" viewBox="0 0 38 38"><path d="M6 4 L6 29 L12.6 23.2 L16.8 33 L21.8 30.8 L17.6 21.3 L26.4 20.6 Z" fill="#18181b" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/></svg>
+  </div>
+  <script>
+    (() => {
+      const { Q, lvl, view, at, slab, type, click, comb } = window.KIT;
+      const tl = gsap.timeline({ paused: true });
+      const a = view(1000, 600, 1.5), k = at(a, 1343, 761), c = view(620, 380, 2.1), l = at(c, window.LISTED.x, window.LISTED.y);
+      gsap.set("#ship-app", a);
+      gsap.set("#ship-cat", { ...c, opacity: 0 });
+      gsap.set(["#ship-e1", "#ship-c3"], { opacity: 0 });
+      tl.fromTo("#ship-cursor", { x: 1000, y: 1140 }, { x: k.x, y: k.y, duration: 0.6, ease: "power3.out" }, 0.15);
+      slab(tl, "#ship-s1", 0.2, 4 * Q);
+      click(tl, "#ship-cursor", 2 * Q);
+      tl.set("#ship-e1", { opacity: 1 }, 2 * Q + 0.05);
+      tl.set("#ship-cat", { opacity: 1 }, 4 * Q);
+      tl.fromTo("#ship-cat", { x: c.x + 420 }, { x: c.x, duration: 0.45, ease: "expo.out", immediateRender: false }, 4 * Q);
+      tl.to("#ship-cursor", { x: l.x, y: l.y, duration: 0.6, ease: "power3.inOut" }, 4 * Q);
+      slab(tl, "#ship-s2", 4.5 * Q);
+      click(tl, "#ship-cursor", 5.5 * Q);
+      tl.set("#ship-c3", { opacity: 1 }, 5.5 * Q + 0.03);
+      window.__timelines["ship"] = tl;
+    })();
+  </script>
+</template>

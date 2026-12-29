@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Open Etsy Studio demo</title>
+    <script src="assets/gsap.min.js"></script>
+    <script src="assets/levels.js"></script>
+    <script src="assets/kit.js"></script>
+    <style>
+      html,body{margin:0;background:#18181b}
+      #root{position:relative;width:1920px;height:1080px;overflow:hidden;background:#18181b}
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="60" data-width="1920" data-height="1080">
+      <div id="need" class="clip" data-composition-id="need" data-composition-src="compositions/need.html" data-start="0.0000" data-duration="6.4286" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:1"></div>
+      <div id="open" class="clip" data-composition-id="open" data-composition-src="compositions/open.html" data-start="6.4286" data-duration="6.4286" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:1"></div>
+      <div id="setup" class="clip" data-composition-id="setup" data-composition-src="compositions/setup.html" data-start="12.8571" data-duration="4.2857" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:1"></div>
+      <div id="wizard" class="clip" data-composition-id="wizard" data-composition-src="compositions/wizard.html" data-start="17.1429" data-duration="4.2857" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:1"></div>
+      <div id="clip" class="clip" data-composition-id="clip" data-composition-src="compositions/clip.html" data-start="21.4286" data-duration="6.4286" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:1"></div>
+      <div id="copy" class="clip" data-composition-id="copy" data-composition-src="compositions/copy.html" data-start="27.8571" data-duration="6.4286" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:1"></div>
+      <div id="scenes" class="clip" data-composition-id="scenes" data-composition-src="compositions/scenes.html" data-start="34.2857" data-duration="15.0000" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:1"></div>
+      <div id="ship" class="clip" data-composition-id="ship" data-composition-src="compositions/ship.html" data-start="49.2857" data-duration="4.2857" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:1"></div>
+      <div id="end" class="clip" data-composition-id="end" data-composition-src="compositions/end.html" data-start="53.5714" data-duration="6.4286" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:1"></div>
+      <div id="wave" class="clip" data-composition-id="wave" data-composition-src="compositions/wave.html" data-start="0" data-duration="60" data-track-index="2" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:5"></div>
+      <audio id="music" data-timeline-role="music" src="assets/audio/funkeriffic.mp3" data-start="0" data-duration="60" data-track-index="3" data-volume="0.8" data-fade-out="2.4"></audio>
+      <audio id="fx-01-pop" src="assets/audio/pop.mp3" data-start="1.075" data-duration="0.620" data-media-start="0.080" data-track-index="4" data-volume="0.35"></audio>
+      <audio id="fx-02-pop" src="assets/audio/pop.mp3" data-start="1.610" data-duration="0.620" data-media-start="0.080" data-track-index="5" data-volume="0.35"></audio>
+      <audio id="fx-03-pop" src="assets/audio/pop.mp3" data-start="2.146" data-duration="0.620" data-media-start="0.080" data-track-index="4" data-volume="0.35"></audio>
+      <audio id="fx-04-pop" src="assets/audio/pop.mp3" data-start="2.682" data-duration="0.620" data-media-start="0.080" data-track-index="5" data-volume="0.35"></audio>
+      <audio id="fx-05-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="3.753" data-duration="0.460" data-media-start="0.090" data-track-index="4" data-volume="0.45"></audio>
+      <audio id="fx-06-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="4.825" data-duration="0.460" data-media-start="0.090" data-track-index="4" data-volume="0.35"></audio>
+      <audio id="fx-07-whoosh-cinematic" src="assets/audio/whoosh-cinematic.mp3" data-start="6.152" data-duration="2.200" data-media-start="2.170" data-track-index="4" data-volume="0.5"></audio>
+      <audio id="fx-08-impact-bass-1" src="assets/audio/impact-bass-1.mp3" data-start="6.432" data-duration="2.065" data-media-start="0.015" data-track-index="5" data-volume="0.55"></audio>
+      <audio id="fx-09-key-press" src="assets/audio/key-press.mp3" data-start="9.485" data-duration="0.345" data-media-start="0.035" data-track-index="4" data-volume="0.7"></audio>
+      <audio id="fx-10-key-press" src="assets/audio/key-press.mp3" data-start="10.075" data-duration="0.345" data-media-start="0.035" data-track-index="4" data-volume="0.7"></audio>
+      <audio id="fx-11-key-press" src="assets/audio/key-press.mp3" data-start="10.664" data-duration="0.345" data-media-start="0.035" data-track-index="4" data-volume="0.7"></audio>
+      <audio id="fx-12-impact-bass-1" src="assets/audio/impact-bass-1.mp3" data-start="11.066" data-duration="2.065" data-media-start="0.015" data-track-index="4" data-volume="0.4"></audio>
+      <audio id="fx-13-typing" src="assets/audio/typing.mp3" data-start="12.960" data-duration="0.750" data-media-start="0.420" data-track-index="5" data-volume="0.8"></audio>
+      <audio id="fx-14-key-press" src="assets/audio/key-press.mp3" data-start="13.860" data-duration="0.345" data-media-start="0.035" data-track-index="4" data-volume="0.7"></audio>
+      <audio id="fx-15-key-press" src="assets/audio/key-press.mp3" data-start="14.280" data-duration="0.345" data-media-start="0.035" data-track-index="4" data-volume="0.7"></audio>
+      <audio id="fx-16-key-press" src="assets/audio/key-press.mp3" data-start="14.660" data-duration="0.345" data-media-start="0.035" data-track-index="4" data-volume="0.7"></audio>
+      <audio id="fx-17-key-press" src="assets/audio/key-press.mp3" data-start="15.020" data-duration="0.345" data-media-start="0.035" data-track-index="4" data-volume="0.7"></audio>
+      <audio id="fx-18-pop" src="assets/audio/pop.mp3" data-start="15.600" data-duration="0.620" data-media-start="0.080" data-track-index="4" data-volume="0.4"></audio>
+      <audio id="fx-19-whoosh-cinematic" src="assets/audio/whoosh-cinematic.mp3" data-start="16.946" data-duration="1.400" data-media-start="2.170" data-track-index="4" data-volume="0.5"></audio>
+      <audio id="fx-20-click" src="assets/audio/click.mp3" data-start="18.218" data-duration="0.335" data-media-start="0.015" data-track-index="5" data-volume="0.8"></audio>
+      <audio id="fx-21-click" src="assets/audio/click.mp3" data-start="18.753" data-duration="0.335" data-media-start="0.015" data-track-index="4" data-volume="0.8"></audio>
+      <audio id="fx-22-click" src="assets/audio/click.mp3" data-start="19.289" data-duration="0.335" data-media-start="0.015" data-track-index="4" data-volume="0.8"></audio>
+      <audio id="fx-23-click" src="assets/audio/click.mp3" data-start="20.093" data-duration="0.335" data-media-start="0.015" data-track-index="4" data-volume="0.8"></audio>
+      <audio id="fx-24-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="21.352" data-duration="0.460" data-media-start="0.090" data-track-index="4" data-volume="0.5"></audio>
+      <audio id="fx-25-pop" src="assets/audio/pop.mp3" data-start="22.878" data-duration="0.620" data-media-start="0.080" data-track-index="4" data-volume="0.3"></audio>
+      <audio id="fx-26-pop" src="assets/audio/pop.mp3" data-start="23.200" data-duration="0.620" data-media-start="0.080" data-track-index="5" data-volume="0.25"></audio>
+      <audio id="fx-27-pop" src="assets/audio/pop.mp3" data-start="23.521" data-duration="0.620" data-media-start="0.080" data-track-index="4" data-volume="0.3"></audio>
+      <audio id="fx-28-click" src="assets/audio/click.mp3" data-start="24.378" data-duration="0.335" data-media-start="0.015" data-track-index="4" data-volume="0.85"></audio>
+      <audio id="fx-29-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="24.628" data-duration="0.460" data-media-start="0.090" data-track-index="5" data-volume="0.4"></audio>
+      <audio id="fx-30-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="26.200" data-duration="0.460" data-media-start="0.090" data-track-index="4" data-volume="0.35"></audio>
+      <audio id="fx-31-click" src="assets/audio/click.mp3" data-start="28.932" data-duration="0.335" data-media-start="0.015" data-track-index="4" data-volume="0.85"></audio>
+      <audio id="fx-32-pop" src="assets/audio/pop.mp3" data-start="30.218" data-duration="0.620" data-media-start="0.080" data-track-index="4" data-volume="0.3"></audio>
+      <audio id="fx-33-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="32.166" data-duration="0.460" data-media-start="0.090" data-track-index="4" data-volume="0.3"></audio>
+      <audio id="fx-34-whoosh-cinematic" src="assets/audio/whoosh-cinematic.mp3" data-start="33.989" data-duration="1.600" data-media-start="2.170" data-track-index="4" data-volume="0.5"></audio>
+      <audio id="fx-35-impact-bass-1" src="assets/audio/impact-bass-1.mp3" data-start="34.289" data-duration="2.065" data-media-start="0.015" data-track-index="5" data-volume="0.55"></audio>
+      <audio id="fx-36-typing" src="assets/audio/typing.mp3" data-start="35.039" data-duration="0.900" data-media-start="0.420" data-track-index="6" data-volume="0.9"></audio>
+      <audio id="fx-37-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="36.948" data-duration="0.460" data-media-start="0.090" data-track-index="4" data-volume="0.45"></audio>
+      <audio id="fx-38-click" src="assets/audio/click.mp3" data-start="39.378" data-duration="0.335" data-media-start="0.015" data-track-index="4" data-volume="0.9"></audio>
+      <audio id="fx-39-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="40.668" data-duration="0.460" data-media-start="0.090" data-track-index="4" data-volume="0.4"></audio>
+      <audio id="fx-40-whoosh-cinematic" src="assets/audio/whoosh-cinematic.mp3" data-start="41.669" data-duration="0.800" data-media-start="2.170" data-track-index="4" data-volume="0.3"></audio>
+      <audio id="fx-41-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="42.810" data-duration="0.460" data-media-start="0.090" data-track-index="4" data-volume="0.35"></audio>
+      <audio id="fx-42-whoosh-cinematic" src="assets/audio/whoosh-cinematic.mp3" data-start="43.812" data-duration="0.800" data-media-start="2.170" data-track-index="4" data-volume="0.3"></audio>
+      <audio id="fx-43-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="44.953" data-duration="0.460" data-media-start="0.090" data-track-index="4" data-volume="0.4"></audio>
+      <audio id="fx-44-whoosh-cinematic" src="assets/audio/whoosh-cinematic.mp3" data-start="45.955" data-duration="1.000" data-media-start="2.170" data-track-index="4" data-volume="0.38"></audio>
+      <audio id="fx-45-pop" src="assets/audio/pop.mp3" data-start="47.566" data-duration="0.620" data-media-start="0.080" data-track-index="4" data-volume="0.45"></audio>
+      <audio id="fx-46-click" src="assets/audio/click.mp3" data-start="50.360" data-duration="0.335" data-media-start="0.015" data-track-index="4" data-volume="0.85"></audio>
+      <audio id="fx-47-whoosh-short" src="assets/audio/whoosh-short.mp3" data-start="51.432" data-duration="0.460" data-media-start="0.090" data-track-index="4" data-volume="0.3"></audio>
+      <audio id="fx-48-click" src="assets/audio/click.mp3" data-start="52.235" data-duration="0.335" data-media-start="0.015" data-track-index="4" data-volume="0.85"></audio>
+      <audio id="fx-49-whoosh-cinematic" src="assets/audio/whoosh-cinematic.mp3" data-start="53.295" data-duration="1.500" data-media-start="2.170" data-track-index="4" data-volume="0.5"></audio>
+      <audio id="fx-50-impact-bass-1" src="assets/audio/impact-bass-1.mp3" data-start="53.875" data-duration="2.065" data-media-start="0.015" data-track-index="5" data-volume="0.6"></audio>
+      <audio id="fx-51-typing" src="assets/audio/typing.mp3" data-start="55.382" data-duration="0.800" data-media-start="0.420" data-track-index="4" data-volume="0.7"></audio>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

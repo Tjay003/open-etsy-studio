@@ -1,0 +1,53 @@
+<template>
+  <style>
+      @font-face{font-family:"Space Grotesk";src:url("assets/fonts/SpaceGrotesk.woff2") format("woff2");font-weight:300 700}
+      @font-face{font-family:"JetBrains Mono";src:url("assets/fonts/JetBrainsMono.woff2") format("woff2");font-weight:100 800}
+      #root{position:absolute;inset:0;overflow:hidden;font-family:"Space Grotesk",sans-serif;font-weight:700;letter-spacing:-0.03em;color:#18181b}
+      .full{position:absolute;left:0;top:0;width:1920px;height:1080px}
+      .slab{position:absolute;left:96px;bottom:84px;background:#18181b;color:#fff;font-size:68px;line-height:1.05;padding:24px 36px 28px;white-space:nowrap}
+      .app{position:absolute;left:0;top:0;width:1920px;transform-origin:0 0}
+      .app img{position:absolute;left:0;top:0;width:1920px;display:block}
+      .cursor{position:absolute;left:0;top:0;width:76px;height:76px;transform-origin:12px 8px}
+      #root{background:#f7f3ec}
+      #wizard-s2{background:#f1641e;color:#18181b}
+  </style>
+  <div id="root" data-composition-id="wizard" data-width="1920" data-height="1080">
+    <div class="app" id="wizard-app">
+      <img id="wizard-1" src="assets/ui/w1.webp" alt="" />
+      <img id="wizard-3" src="assets/ui/w3.webp" alt="" />
+      <img id="wizard-4" src="assets/ui/w4.webp" alt="" />
+      <img id="wizard-5" src="assets/ui/w5.webp" alt="" />
+    </div>
+    <div class="slab" id="wizard-s1">A six-step<br />wizard opens</div>
+    <div class="slab" id="wizard-s2">Paste one config into Antigravity</div>
+    <svg class="cursor" id="wizard-cursor" viewBox="0 0 38 38"><path d="M6 4 L6 29 L12.6 23.2 L16.8 33 L21.8 30.8 L17.6 21.3 L26.4 20.6 Z" fill="#18181b" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/></svg>
+  </div>
+  <script>
+    (() => {
+      const { Q, lvl, view, at, slab, type, click, comb } = window.KIT;
+      const tl = gsap.timeline({ paused: true });
+      const a = view(720, 400, 1.12), b = view(720, 650, 1.75, 1031);
+      a.x += 300;
+      gsap.set("#wizard-app", a);
+      gsap.set(["#wizard-3", "#wizard-4", "#wizard-5"], { opacity: 0 });
+      const n1 = at(a, 998, 688), n3 = at(a, 1035, 534), n4 = at(a, 1035, 858);
+      tl.fromTo("#wizard-cursor", { x: 1980, y: 1000 }, { x: n1.x, y: n1.y, duration: 0.55, ease: "power3.out" }, 0.1);
+      slab(tl, "#wizard-s1", 0.25, 4.1 * Q);
+      click(tl, "#wizard-cursor", 2 * Q);
+      tl.set("#wizard-3", { opacity: 1 }, 2 * Q);
+      tl.to("#wizard-cursor", { x: n3.x, y: n3.y, duration: 0.3, ease: "power2.inOut" }, 2 * Q + 0.12);
+      click(tl, "#wizard-cursor", 3 * Q);
+      tl.set("#wizard-4", { opacity: 1 }, 3 * Q);
+      tl.to("#wizard-cursor", { x: n4.x, y: Math.min(1010, n4.y), duration: 0.3, ease: "power2.inOut" }, 3 * Q + 0.12);
+      click(tl, "#wizard-cursor", 4 * Q);
+      tl.set("#wizard-5", { opacity: 1 }, 4 * Q);
+      const c = at(b, 1032, 681);
+      tl.to("#wizard-app", { ...b, duration: 0.5, ease: "power3.inOut" }, 4 * Q + 0.05);
+      tl.to("#wizard-cursor", { x: c.x, y: c.y, duration: 0.6, ease: "power3.inOut" }, 4 * Q + 0.1);
+      click(tl, "#wizard-cursor", 5.5 * Q);
+      slab(tl, "#wizard-s2", 4.4 * Q);
+      tl.to(["#wizard-app", "#wizard-cursor", "#wizard-s2"], { x: "-=1920", duration: 0.2, ease: "power3.in" }, 8 * Q - 0.2);
+      window.__timelines["wizard"] = tl;
+    })();
+  </script>
+</template>

@@ -1,0 +1,57 @@
+<template>
+  <style>
+      @font-face{font-family:"Space Grotesk";src:url("assets/fonts/SpaceGrotesk.woff2") format("woff2");font-weight:300 700}
+      @font-face{font-family:"JetBrains Mono";src:url("assets/fonts/JetBrainsMono.woff2") format("woff2");font-weight:100 800}
+      #root{position:absolute;inset:0;overflow:hidden;font-family:"Space Grotesk",sans-serif;font-weight:700;letter-spacing:-0.03em;color:#18181b}
+      .full{position:absolute;left:0;top:0;width:1920px;height:1080px}
+      .slab{position:absolute;left:96px;bottom:84px;background:#18181b;color:#fff;font-size:68px;line-height:1.05;padding:24px 36px 28px;white-space:nowrap}
+      .app{position:absolute;left:0;top:0;width:1920px;transform-origin:0 0}
+      .app img{position:absolute;left:0;top:0;width:1920px;display:block}
+      .cursor{position:absolute;left:0;top:0;width:76px;height:76px;transform-origin:12px 8px}
+      #root{background:#e4e4e4}
+      .shot{position:absolute;left:0;top:0;width:1920px;height:1080px}
+      #need-a,#need-b{position:absolute;left:96px;top:300px}
+      #need-a .l1,#need-b .l1{font-size:104px;line-height:1}
+      .word{position:absolute;left:0;top:128px;font-size:190px;line-height:1;background:#f1641e;padding:14px 34px 26px;white-space:nowrap;transform-origin:0 50%}
+      #need-b .big{font-size:172px;line-height:.95;margin-top:0}
+  </style>
+  <div id="root" data-composition-id="need" data-width="1920" data-height="1080">
+    <img class="shot" id="need-w" src="assets/photos/wide_w.jpg" alt="" />
+    <img class="shot" id="need-g" src="assets/photos/wide_g.jpg" alt="" />
+    <img class="shot" id="need-bl" src="assets/photos/wide_b.jpg" alt="" />
+    <img class="shot" id="need-t" src="assets/photos/wide_t.jpg" alt="" />
+    <img class="shot" id="need-k" src="assets/photos/wide_k.jpg" alt="" />
+    <div id="need-a">
+      <div class="l1">This mug needs</div>
+      <div class="word" id="need-w1">a title</div>
+      <div class="word" id="need-w2">13 tags</div>
+      <div class="word" id="need-w3">a price</div>
+      <div class="word" id="need-w4">alt text</div>
+      <div class="word" id="need-w5">6 photos</div>
+    </div>
+    <div id="need-b"><div class="big">So does<br />this one</div></div>
+  </div>
+  <script>
+    (() => {
+      const { Q, lvl, view, at, slab, type, click, comb } = window.KIT;
+      const tl = gsap.timeline({ paused: true });
+      gsap.set(["#need-g", "#need-bl", "#need-t", "#need-k", "#need-b", "#need-w2", "#need-w3", "#need-w4", "#need-w5"], { opacity: 0 });
+      // the word rolls like a price flap, on the beat
+      const hits = [2, 3, 4, 5];
+      hits.forEach((b, i) => {
+        tl.set(`#need-w${i + 1}`, { opacity: 0 }, b * Q);
+        tl.set(`#need-w${i + 2}`, { opacity: 1 }, b * Q);
+        tl.fromTo(`#need-w${i + 2}`, { scaleY: 0.25 }, { scaleY: 1, duration: 0.22, ease: "expo.out", immediateRender: false }, b * Q);
+      });
+      // then four more mugs, one per beat
+      tl.set("#need-a", { opacity: 0 }, 7 * Q);
+      tl.set("#need-b", { opacity: 1 }, 7 * Q);
+      ["#need-g", "#need-bl", "#need-t", "#need-k"].forEach((s, i) => {
+        const t = (7 + i) * Q;
+        tl.set(s, { opacity: 1 }, t);
+        tl.fromTo(s, { x: 150 }, { x: 0, duration: 0.3, ease: "expo.out", immediateRender: false }, t);
+      });
+      window.__timelines["need"] = tl;
+    })();
+  </script>
+</template>

@@ -1,0 +1,102 @@
+<template>
+  <style>
+      @font-face{font-family:"Space Grotesk";src:url("assets/fonts/SpaceGrotesk.woff2") format("woff2");font-weight:300 700}
+      @font-face{font-family:"JetBrains Mono";src:url("assets/fonts/JetBrainsMono.woff2") format("woff2");font-weight:100 800}
+      #root{position:absolute;inset:0;overflow:hidden;font-family:"Space Grotesk",sans-serif;font-weight:700;letter-spacing:-0.03em;color:#18181b}
+      .full{position:absolute;left:0;top:0;width:1920px;height:1080px}
+      .slab{position:absolute;left:96px;bottom:84px;background:#18181b;color:#fff;font-size:68px;line-height:1.05;padding:24px 36px 28px;white-space:nowrap}
+      .app{position:absolute;left:0;top:0;width:1920px;transform-origin:0 0}
+      .app img{position:absolute;left:0;top:0;width:1920px;display:block}
+      .cursor{position:absolute;left:0;top:0;width:76px;height:76px;transform-origin:12px 8px}
+      #root{background:#18181b}
+      #scenes-say{position:absolute;left:96px;top:96px;color:#fff;font-size:92px;line-height:1}
+      #scenes-cmd{position:absolute;left:84px;top:212px;color:#f1641e;font-size:270px;line-height:.92;letter-spacing:-.05em;white-space:nowrap}
+      #scenes-live{position:absolute;left:0;top:0;width:1920px;height:1080px;background:#efe9de;overflow:hidden}
+      #scenes-live img{position:absolute;left:0;top:0;width:1920px;height:1080px}
+      #scenes-s0{bottom:auto;top:32px}
+      .photo{position:absolute;left:0;top:0;width:1920px;height:1080px;overflow:hidden}
+      .photo img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}
+      #scenes-hero{overflow:visible;transform-origin:0 0}
+      #scenes-hero img{height:1440px;top:-223px}
+      .name{position:absolute;left:96px;bottom:84px;background:#f1641e;font-size:92px;line-height:1;padding:20px 34px 30px;white-space:nowrap;opacity:0}
+      #scenes-note{position:absolute;right:48px;top:44px;color:#fff;background:#18181b;font-size:32px;letter-spacing:-.01em;padding:12px 20px 14px;opacity:0}
+  </style>
+  <div id="root" data-composition-id="scenes" data-width="1920" data-height="1080">
+    <div class="app" id="scenes-app">
+      <img id="scenes-a0" src="assets/ui/s0.webp" alt="" />
+      <img id="scenes-a1" src="assets/ui/s1.webp" alt="" />
+      <img id="scenes-a3" src="assets/ui/s3.webp" alt="" />
+    </div>
+    <div class="slab" id="scenes-s1">It makes the<br />photos for you</div>
+    <div class="full" id="scenes-intro" style="background:#18181b">
+      <div id="scenes-say">In Antigravity, say</div>
+      <div id="scenes-cmd"><span id="scenes-c1">run etsy</span><br /><span id="scenes-c2">listing studio</span></div>
+    </div>
+    <div id="scenes-live"><img src="assets/ui/live.png" alt="" /></div>
+    <div class="slab" id="scenes-s0">Agent and browser linked</div>
+    <div class="photo" id="scenes-life"><img src="assets/photos/life.jpg" alt="" /></div>
+    <div class="photo" id="scenes-detail"><img src="assets/photos/detail.jpg" alt="" /></div>
+    <div class="photo" id="scenes-scale"><img src="assets/photos/scale.jpg" alt="" /></div>
+    <div class="photo" id="scenes-eve"><img src="assets/photos/eve.jpg" alt="" /></div>
+    <div class="photo" id="scenes-gift"><img src="assets/photos/gift.jpg" alt="" /></div>
+    <div class="photo" id="scenes-hero"><img src="assets/photos/hero.jpg" alt="" /></div>
+    <div class="name" id="scenes-n-life">Lifestyle</div>
+    <div class="name" id="scenes-n-detail">Detail</div>
+    <div class="name" id="scenes-n-scale">Scale</div>
+    <div class="name" id="scenes-n-eve">Evening mood</div>
+    <div class="name" id="scenes-n-gift">Gift</div>
+    <div class="name" id="scenes-n-hero">Hero thumbnail</div>
+    <div id="scenes-note">Sample photos, 3D-rendered for this demo</div>
+    <div class="slab" id="scenes-s2">Using Claude Code?<br />Copy the prompts</div>
+    <svg class="cursor" id="scenes-cursor" viewBox="0 0 38 38"><path d="M6 4 L6 29 L12.6 23.2 L16.8 33 L21.8 30.8 L17.6 21.3 L26.4 20.6 Z" fill="#18181b" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/></svg>
+  </div>
+  <script>
+    (() => {
+      const { Q, lvl, view, at, slab, type, click, comb } = window.KIT;
+      const tl = gsap.timeline({ paused: true });
+      const T0 = 64 * Q; // where this scene sits in the film
+      type(tl, "#scenes-c1", 0.75, 0.32);
+      type(tl, "#scenes-c2", 1.12, 0.5);
+      gsap.set("#scenes-live", { clipPath: "inset(100% 0% 0% 0%)" });
+      tl.to("#scenes-live", { clipPath: "inset(0% 0% 0% 0%)", duration: 0.3, ease: "power4.inOut" }, 5 * Q - 0.15);
+      slab(tl, "#scenes-s0", 5.4 * Q, 8 * Q);
+      // the app: one click on Generate Scenes
+      const wide = view(720, 405, 1), gen = view(1080, 260, 1.7);
+      const g = at(gen, 1035, 126);
+      gsap.set("#scenes-app", gen);
+      gsap.set(["#scenes-a1", "#scenes-a3"], { opacity: 0 });
+      gsap.set("#scenes-cursor", { x: 2000, y: 1100 });
+      tl.set("#scenes-intro", { opacity: 0 }, 6 * Q);
+      tl.to("#scenes-live", { x: -1920, duration: 0.32, ease: "power3.inOut" }, 8 * Q - 0.16);
+      tl.to("#scenes-cursor", { x: g.x, y: g.y, duration: 0.6, ease: "power3.out" }, 8 * Q);
+      slab(tl, "#scenes-s1", 8.3 * Q, 12 * Q);
+      click(tl, "#scenes-cursor", 9.5 * Q);
+      tl.set("#scenes-a1", { opacity: 1 }, 9.5 * Q + 0.03);
+      tl.to("#scenes-app", { ...wide, duration: 0.45, ease: "power3.inOut" }, 9.5 * Q + 0.12);
+      tl.to("#scenes-cursor", { x: 2000, y: 1100, duration: 0.4, ease: "power3.in" }, 9.5 * Q + 0.15);
+      // six photos, two beats each, opened by the sound wave
+      const ids = ["life", "detail", "scale", "eve", "gift", "hero"];
+      ids.forEach((n, i) => {
+        const t = (12 + i * 2) * Q, D = 0.42, el = document.getElementById("scenes-" + n);
+        gsap.set(el, { opacity: 0 });
+        const p = { v: 0 };
+        tl.set(el, { opacity: 1 }, t - 0.2);
+        tl.to(p, { v: 1, duration: D, ease: "none", onUpdate: () => { el.style.clipPath = p.v >= 1 ? "none" : comb(p.v, T0 + t - 0.2 + p.v * D, i % 2 ? -1 : 1); } }, t - 0.2);
+        const id = `#scenes-n-${n}`;
+        tl.set(id, { opacity: 1 }, t + 0.06);
+        tl.fromTo(id, { clipPath: "inset(0% 100% 0% 0%)" }, { clipPath: "inset(0% 0% 0% 0%)", duration: 0.26, ease: "expo.out" }, t + 0.06);
+        tl.set(id, { opacity: 0 }, t + 2 * Q - 0.12);
+      });
+      tl.set("#scenes-note", { opacity: 1 }, 12 * Q + 0.2);
+      tl.set("#scenes-note", { opacity: 0 }, 24 * Q - 0.12);
+      // the last photo lands in its place in the app
+      tl.set("#scenes-a3", { opacity: 1 }, 13 * Q);
+      tl.set(ids.slice(0, 5).map((n) => `#scenes-${n}`), { opacity: 0 }, 23.4 * Q);
+      const r = window.SHOT_RECT;
+      const k = (r.w * 4 / 3) / 1920;
+      tl.fromTo("#scenes-hero", { x: 0, y: 0, scale: 1 }, { x: r.x * 4 / 3, y: r.y * 4 / 3 + 223 * k, scale: k, duration: 0.6, ease: "power3.inOut", immediateRender: false }, 24 * Q - 0.15);
+      slab(tl, "#scenes-s2", 24.6 * Q);
+      window.__timelines["scenes"] = tl;
+    })();
+  </script>
+</template>

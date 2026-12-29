@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128" fill="none">
+  <!-- Hard offset neobrutalist shadow -->
+  <rect x="6.5" y="6.5" width="53" height="53" rx="11" fill="#141413"/>
+  <!-- Orange badge -->
+  <rect x="3" y="3" width="53" height="53" rx="11" fill="#F1641E" stroke="#141413" stroke-width="2.6"/>
+  <!-- White vertical beveled hang-tag -->
+  <path d="M 24.5 16.5 L 34.5 16.5 Q 35.8 16.5 36.7 17.4 L 40.7 21.8 Q 41.5 22.7 41.5 24 L 41.5 43.2 Q 41.5 46.2 38.5 46.2 L 20.5 46.2 Q 17.5 46.2 17.5 43.2 L 17.5 24 Q 17.5 22.7 18.3 21.8 L 22.3 17.4 Q 23.2 16.5 24.5 16.5 Z" fill="#FFFFFF" stroke="#141413" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- Top string loop arching above tag into spark star -->
+  <path d="M 31.2 16.5 C 31.2 10.6 27.8 10.6 27.8 16.5 C 27.8 19.1 28.6 20.4 29.5 21.4" stroke="#141413" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 4-point orange studio spark star cutout -->
+  <path d="M 29.5 20.4 Q 30.3 25.4 35.2 26.2 Q 30.3 27 29.5 32.0 Q 28.7 27 23.8 26.2 Q 28.7 25.4 29.5 20.4 Z" fill="#F1641E" stroke="#141413" stroke-width="1.8" stroke-linejoin="round"/>
+</svg>

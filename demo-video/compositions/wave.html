@@ -1,0 +1,69 @@
+<template>
+  <style>
+      @font-face{font-family:"Space Grotesk";src:url("assets/fonts/SpaceGrotesk.woff2") format("woff2");font-weight:300 700}
+      @font-face{font-family:"JetBrains Mono";src:url("assets/fonts/JetBrainsMono.woff2") format("woff2");font-weight:100 800}
+      #root{position:absolute;inset:0;overflow:hidden;font-family:"Space Grotesk",sans-serif;font-weight:700;letter-spacing:-0.03em;color:#18181b}
+      .full{position:absolute;left:0;top:0;width:1920px;height:1080px}
+      .slab{position:absolute;left:96px;bottom:84px;background:#18181b;color:#fff;font-size:68px;line-height:1.05;padding:24px 36px 28px;white-space:nowrap}
+      .app{position:absolute;left:0;top:0;width:1920px;transform-origin:0 0}
+      .app img{position:absolute;left:0;top:0;width:1920px;display:block}
+      .cursor{position:absolute;left:0;top:0;width:76px;height:76px;transform-origin:12px 8px}
+      #root{background:transparent}
+      #wave-c{position:absolute;left:0;top:0;width:1920px;height:1080px}
+  </style>
+  <div id="root" data-composition-id="wave" data-width="1920" data-height="1080">
+    <canvas id="wave-c" width="1920" height="1080" data-layout-ignore></canvas>
+  </div>
+  <script>
+    (() => {
+      const { Q, lvl, view, at, slab, type, click, comb } = window.KIT;
+      const tl = gsap.timeline({ paused: true });
+      const cv = document.querySelector("#wave-c"), g = cv.getContext("2d");
+      const N = 48, W = 1920 / N, clamp = (v) => Math.max(0, Math.min(1, v)), ease = (v) => v * v * (3 - 2 * v);
+      const band = (i) => Math.min(47, Math.floor(Math.abs(i - 23.5) * 2)); // bass in the middle
+      const INK = "#18181b", ORANGE = "#f1641e", WHITE = "#ffffff";
+      function floor(t, color, amp, base) {
+        g.fillStyle = color;
+        for (let i = 0; i < N; i++) g.fillRect(i * W + 5, 1080 - base - lvl(t, band(i)) * amp, W - 10, base + lvl(t, band(i)) * amp);
+      }
+      // bars swell with the music, close their gaps, and become the next ground
+      function flood(t, from, to, color, both) {
+        const p = clamp((t - from) / (to - from));
+        g.fillStyle = color;
+        for (let i = 0; i < N; i++) {
+          const l = lvl(t, band(i));
+          const c = ease(clamp(p * 1.75 - (Math.abs(i - 23.5) / 24) * 0.12 - (1 - l) * 0.58));
+          const gap = 5 * (1 - c), H = both ? 541 : 1080;
+          const h = Math.max(c * H, Math.min(H, l * 300 * clamp(p * 4)));
+          g.fillRect(i * W + gap - 0.5 * c, 1080 - h, W - 2 * gap + c, h);
+          if (both) g.fillRect(i * W + gap - 0.5 * c, 0, W - 2 * gap + c, h);
+        }
+      }
+      function mid(t, color, y, amp, a) {
+        g.fillStyle = color;
+        for (let i = 0; i < N; i++) {
+          const h = 6 + lvl(t, band(i)) * amp * a, gap = 5 * Math.min(1, a * 4);
+          g.fillRect(i * W + gap - 0.5, y - h, W - 2 * gap + 1, h * 2);
+        }
+      }
+      const b = (n) => n * Q;
+      function draw(t) {
+        g.clearRect(0, 0, 1920, 1080);
+        if (t >= b(9.6) && t < b(12)) flood(t, b(9.6), b(12) - 0.03, ORANGE, false);
+        else if (t >= b(12) && t < b(24)) floor(t, INK, 270 * ease(clamp((t - b(12)) / 0.5)), 10);
+        else if (t >= b(62) && t < b(64)) flood(t, b(62), b(64) - 0.03, INK, true);
+        else if (t >= b(64) && t < b(69) - 0.15) mid(t, WHITE, 900, 150, ease(clamp((t - b(64)) / 0.6)));
+        else if (t >= b(98.5) && t < b(100)) flood(t, b(98.5), b(100) - 0.03, ORANGE, false);
+        else if (t >= b(100)) {
+          // settles to a still line as the music fades
+          const a = 1 - ease(clamp((t - b(106)) / (b(110) - b(106))));
+          mid(t, INK, 930, 130, a * ease(clamp((t - b(100)) / 0.5)));
+        }
+      }
+      const clock = { t: 0 };
+      tl.to(clock, { t: 60, duration: 60, ease: "none", onUpdate: () => draw(clock.t) }, 0);
+      draw(0);
+      window.__timelines["wave"] = tl;
+    })();
+  </script>
+</template>

@@ -1,0 +1,56 @@
+<template>
+  <style>
+      @font-face{font-family:"Space Grotesk";src:url("assets/fonts/SpaceGrotesk.woff2") format("woff2");font-weight:300 700}
+      @font-face{font-family:"JetBrains Mono";src:url("assets/fonts/JetBrainsMono.woff2") format("woff2");font-weight:100 800}
+      #root{position:absolute;inset:0;overflow:hidden;font-family:"Space Grotesk",sans-serif;font-weight:700;letter-spacing:-0.03em;color:#18181b}
+      .full{position:absolute;left:0;top:0;width:1920px;height:1080px}
+      .slab{position:absolute;left:96px;bottom:84px;background:#18181b;color:#fff;font-size:68px;line-height:1.05;padding:24px 36px 28px;white-space:nowrap}
+      .app{position:absolute;left:0;top:0;width:1920px;transform-origin:0 0}
+      .app img{position:absolute;left:0;top:0;width:1920px;display:block}
+      .cursor{position:absolute;left:0;top:0;width:76px;height:76px;transform-origin:12px 8px}
+      #root{background:#f1641e}
+      #open-name{position:absolute;left:88px;top:120px;font-size:268px;line-height:.9;letter-spacing:-.045em}
+      #open-sub{position:absolute;left:104px;top:660px;font-size:60px;line-height:1.1;letter-spacing:-.02em}
+      .cut{position:absolute;left:88px;top:270px;font-size:300px;line-height:1;letter-spacing:-.045em;white-space:nowrap;opacity:0}
+      .cut i{position:absolute;left:-20px;right:-20px;top:152px;height:34px;background:#fff;transform-origin:0 50%}
+      #open-no{position:absolute;left:104px;top:170px;font-size:76px;opacity:0}
+      #open-free{position:absolute;left:88px;top:130px;font-size:248px;line-height:.92;letter-spacing:-.045em;opacity:0}
+      #open-mit{position:absolute;left:104px;top:640px;font-size:60px;letter-spacing:-.02em;opacity:0}
+      #open-floor{position:absolute;left:0;bottom:0;width:1920px;height:1080px;background:#18181b;transform-origin:50% 100%}
+  </style>
+  <div id="root" data-composition-id="open" data-width="1920" data-height="1080">
+    <div id="open-name">Open Etsy<br />Studio</div>
+    <div id="open-sub">Listings made on your own computer</div>
+    <div id="open-no">You don't need</div>
+    <div class="cut" id="open-c1">API keys<i></i></div>
+    <div class="cut" id="open-c2">Docker<i></i></div>
+    <div class="cut" id="open-c3">Cloud bills<i></i></div>
+    <div id="open-free">Free and<br />open source</div>
+    <div id="open-mit">MIT licensed, on GitHub</div>
+    <div id="open-floor"></div>
+  </div>
+  <script>
+    (() => {
+      const { Q, lvl, view, at, slab, type, click, comb } = window.KIT;
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#open-name", { clipPath: "inset(0% 100% -10% 0%)" }, { clipPath: "inset(0% -5% -10% 0%)", duration: 0.6, ease: "expo.out" }, 0.04);
+      tl.fromTo("#open-sub", { opacity: 0 }, { opacity: 1, duration: 0.12 }, 0.5);
+      tl.set(["#open-name", "#open-sub"], { opacity: 0 }, 5.25 * Q);
+      tl.set("#open-no", { opacity: 1 }, 5.25 * Q);
+      gsap.set(".cut i", { scaleX: 0 });
+      [5.25, 6.35, 7.45].forEach((b, i) => {
+        const id = `#open-c${i + 1}`;
+        tl.set(id, { opacity: 1 }, b * Q);
+        tl.to(`${id} i`, { scaleX: 1, duration: 0.2, ease: "power4.out" }, (b + 0.45) * Q);
+        tl.set(id, { opacity: 0 }, (i < 2 ? b + 1.1 : 8.65) * Q);
+      });
+      tl.set("#open-no", { opacity: 0 }, 8.65 * Q);
+      tl.set("#open-free", { opacity: 1 }, 8.65 * Q);
+      tl.fromTo("#open-free", { x: -70 }, { x: 0, duration: 0.45, ease: "expo.out", immediateRender: false }, 8.65 * Q);
+      tl.set("#open-mit", { opacity: 1 }, 8.65 * Q);
+      // the wave's floor rises and becomes the terminal
+      tl.fromTo("#open-floor", { scaleY: 0 }, { scaleY: 1, duration: 0.42, ease: "power3.in" }, 12 * Q - 0.42);
+      window.__timelines["open"] = tl;
+    })();
+  </script>
+</template>
