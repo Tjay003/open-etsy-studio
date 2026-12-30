@@ -1,7 +1,9 @@
+import crypto from "node:crypto";
 import sharp, { type OverlayOptions } from "sharp";
 import type { ImageRole } from "./domain/etsy-rules.js";
 import type { AssetStore } from "./asset-store.js";
 import { downloadRemoteImage } from "./image-fetch.js";
+import { runPool } from "./run-pool.js";
 
 sharp.cache(false);
 
@@ -83,6 +85,33 @@ export function sortImagesForEvidenceSheet<
     .slice(0, 48);
 }
 
+/**
+ * Computes a deterministic SHA-256 fingerprint over the sorted top-48 evidence
+ * image descriptors plus pinned reference and sizing image IDs.
+ */
+export function computeEvidenceFingerprint(
+  images: EvidenceImageInput[],
+  referenceImageId?: string | null,
+  sizingImageIds?: string[]
+): string {
+  const refId = referenceImageId ?? null;
+  const sizingIds = Array.isArray(sizingImageIds) ? sizingImageIds : [];
+  const sorted = sortImagesForEvidenceSheet(images, refId, sizingIds);
+  const payload = {
+    referenceImageId: refId,
+    sizingImageIds: sizingIds,
+    images: sorted.map((img) => ({
+      id: img.id,
+      role: img.role,
+      sort_index: img.sort_index ?? 0,
+      local_path: img.local_path ?? null,
+      remote_url: img.remote_url ?? null,
+      variation_name: img.variation_name ?? null,
+    })),
+  };
+  return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+}
+
 async function createPlaceholderTile(size: number): Promise<Buffer> {
   return sharp({
     create: {
@@ -118,8 +147,7 @@ export async function prepareEvidenceSheet(
   const manifestEntries: EvidenceManifestImageEntry[] = [];
   const tileBuffers: Array<{ position: number; id: string; buffer: Buffer }> = [];
 
-  for (let position = 0; position < count; position += 1) {
-    const item = sortedImages[position];
+  const tileResults = await runPool(sortedImages, 8, async (item, position) => {
     let imgBuffer: Buffer | null = null;
 
     if (item.buffer) {
@@ -162,12 +190,6 @@ export async function prepareEvidenceSheet(
       tileBuffer = await sharp(placeholder).jpeg({ quality: 78 }).toBuffer();
     }
 
-    composites.push({
-      input: tileBuffer,
-      left: tileLeft,
-      top: tileTop,
-    });
-
     const posNum = position + 1;
     const isRef = item.id === refId;
     const isSizing = sizingSet.has(item.id);
@@ -185,12 +207,7 @@ export async function prepareEvidenceSheet(
         `</svg>`
     );
 
-    composites.push({
-      input: badgeSvg,
-      left: tileLeft + 4,
-      top: tileTop + 4,
-    });
-
+    let hiResTile: { position: number; id: string; buffer: Buffer } | null = null;
     if (options.includeTileBuffers) {
       try {
         const hiRes = await sharp(imgBuffer)
@@ -202,13 +219,13 @@ export async function prepareEvidenceSheet(
           .flatten({ background: "#f7f4ed" })
           .jpeg({ quality: 86 })
           .toBuffer();
-        tileBuffers.push({ position: posNum, id: item.id, buffer: hiRes });
+        hiResTile = { position: posNum, id: item.id, buffer: hiRes };
       } catch {
         // Skip unreadable hi-res tile.
       }
     }
 
-    manifestEntries.push({
+    const manifestEntry: EvidenceManifestImageEntry = {
       position: posNum,
       id: item.id,
       role: item.role,
@@ -217,7 +234,26 @@ export async function prepareEvidenceSheet(
       sizing: isSizing,
       local_path: item.local_path ?? null,
       remote_url: item.remote_url ?? null,
-    });
+    };
+
+    return {
+      tileComposite: { input: tileBuffer, left: tileLeft, top: tileTop } as OverlayOptions,
+      badgeComposite: { input: badgeSvg, left: tileLeft + 4, top: tileTop + 4 } as OverlayOptions,
+      manifestEntry,
+      hiResTile,
+    };
+  });
+
+  for (let position = 0; position < tileResults.length; position += 1) {
+    const settled = tileResults[position];
+    if (settled.status === "rejected") {
+      throw settled.reason;
+    }
+    composites.push(settled.value.tileComposite, settled.value.badgeComposite);
+    manifestEntries.push(settled.value.manifestEntry);
+    if (settled.value.hiResTile) {
+      tileBuffers.push(settled.value.hiResTile);
+    }
   }
 
   const canvasWidth = columns * tileSize;

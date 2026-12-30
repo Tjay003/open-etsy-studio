@@ -48,9 +48,9 @@ Call `studio_status`.
 2. Call `studio_tasks_claim` for the task you are taking (or use `studio_tasks_wait` in Live Session Mode to auto-claim on arrival). Task kinds: `copywriting.create`, `copywriting.tweak`, `scene.generate`, `scene.prompts`, `listing.audit`, `listing.full`.
 3. Keep the browser UI live by reporting progress/completion via `studio_tasks_update` as you work through each product.
 
-### 3. Build & Visually Inspect Contact Sheet
-1. Call `studio_product_build_contact_sheet` with `{ productId }`.
-2. Open the returned `localPath` (`.../evidence/contact-sheet.jpg`, up to 48 deduplicated tiles) using your image viewing / file inspection tool.
+### 3. Load Bundle & Visually Inspect Contact Sheet
+1. Prefer `studio_product_prepare_bundle` with `{ productId }` — it loads `product`, `shopRules`, cached `contactSheet`, `referenceImage`, `sizingImages`, `latestDraft`, `promptPack`, `variants`, `expectedSceneCount`, and `missingSlotIds` in 1 call (pass `forceRebuildContactSheet: true` only when supplier images changed). Fallback: `studio_product_build_contact_sheet`.
+2. Open the returned contact sheet (`.../evidence/contact-sheet.jpg`, up to 48 deduplicated tiles) using your image viewing / file inspection tool.
 3. Also open every image listed in `sizingImages` at full resolution so measurement tables, diagrams, and text labels are read accurately.
 
 ### 4. Draft Copy & Self-Polish with SEO Scorecard
@@ -76,6 +76,10 @@ Call `studio_status`.
 #### Tier 2 — Agents WITHOUT Native Image Generation (e.g., Claude Code, Cursor, Codex)
 1. Call `studio_scene_save_prompt_pack` with `{ productId, mode, prompts }` containing one copy-pasteable image-to-image prompt per slot in the shop blueprint, explicitly anchored to the product reference photo and styling theme.
 2. Inform the user that the **`$0` I2I Prompt Pack** is saved in Studio under **Scenes & Prompts**. They can paste each prompt into Google Flow, Gemini, or ChatGPT with their reference image attached, then drag-and-drop the results into Studio's batch dropzone for automatic Sharp EXIF/C2PA scrubbing.
+
+#### Flow Automation (`scene.flow` Tasks)
+- Run deterministic `scripts/flow-runner.mjs` **first** (0 LLM browser tokens).
+- Escalate to `/browser` **only** if `flow-runner.mjs` returns `ui_drift` or `partial`.
 
 ### 6. Update Task & Report Summary
 Call `studio_tasks_update` to mark the claimed task `completed` (or `failed` with `errorMessage`), then provide a concise summary with:

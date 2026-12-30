@@ -38,7 +38,7 @@ Follow this exact sequence whenever processing queued work from Open Etsy Studio
 
 1. **Check status:** Call `studio_status` to confirm the local database path, active shop profile, and server health (also refreshes the agent heartbeat dot in the UI).
 2. **List & claim a task:** Call `studio_tasks_list` and `studio_tasks_claim` (or let `studio_tasks_wait` auto-claim in Live Session Mode) to lock the next queued task (`copywriting.create`, `copywriting.tweak`, `scene.generate`, `scene.prompts`, `listing.audit`, or `listing.full`) so parallel agents never double-work a product.
-3. **Build visual evidence:** Call `studio_product_build_contact_sheet` for the product. This generates `contact-sheet.jpg` (up to 48 deduplicated supplier photo tiles) and returns paths to any pinned sizing/dimension images.
+3. **Load context & build visual evidence (1 call preferred):** Call `studio_product_prepare_bundle` for the product (preferred 1-call loader returning `product`, `shopRules`, cached `contactSheet`, `referenceImage`, `sizingImages`, `latestDraft`, `promptPack`, `variants`, `expectedSceneCount`, and `missingSlotIds`). Alternatively call `studio_product_build_contact_sheet` directly. This generates/reuses `contact-sheet.jpg` (up to 48 deduplicated supplier photo tiles) and returns paths to any pinned sizing/dimension images.
 4. **Visually inspect EVERY image reference:** Open and inspect `contact-sheet.jpg` plus every pinned sizing image before writing copy or scene prompts. Ground all dimensions, materials, colors, counts, variations, and visible markings strictly in verified images and supplier notes—never invent specs.
 5. **Save & self-polish listing copy:** Call `studio_draft_save` using the active shop's voice, formatting rules, description structure, banned language list, and policy footer. Inspect the returned **Etsy / Google / Pinterest SEO Scorecard** (tag slots, multi-word tags, title SEO, search snippet opener, category depth, zero AI clichés, evidence & depth, buyer clarity footer). **Self-polish once** if `score < 85` or any warning/failed check appears.
 6. **Generate scenes (2-tier model):**
@@ -49,6 +49,7 @@ Follow this exact sequence whenever processing queued work from Open Etsy Studio
    - **Tier 2 — Agents WITHOUT native image generation (e.g., Claude Code, Cursor, Codex):**
      1. Call `studio_scene_save_prompt_pack` to save a ready-to-paste **`$0` I2I Prompt Pack** mapped to the shop's slot blueprint.
      2. Tell the user the pack is ready in Studio's `Scenes & Prompts` tab so they can paste prompts into Flow, Gemini, or ChatGPT and drop the resulting images back into Studio's auto-scrubber dropzone.
+   - **Flow automation (`scene.flow` tasks):** Run deterministic `scripts/flow-runner.mjs` FIRST (0 LLM browser tokens). Escalate to `/browser` ONLY if `flow-runner.mjs` returns `ui_drift` or `partial`.
 7. **Update task status:** Call `studio_tasks_update` so the browser queue reflects completion (or error) live via SSE.
 
 ## Repository Rules

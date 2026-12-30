@@ -42,12 +42,15 @@ import {
 } from "../copywriting/sibling-overlap.js";
 import { NotFoundError, ValidationError } from "../errors.js";
 import {
+  computeEvidenceFingerprint,
   prepareEvidenceSheet,
+  type EvidenceImageInput,
   type EvidenceSheetResult,
 } from "../evidence-sheet.js";
 import { downloadRemoteImage, normalizeImageUrl } from "../image-fetch.js";
 import { cleanUploadedPhoto } from "../image-metadata-scrubber.js";
 import { runPool } from "../run-pool.js";
+import { resolveEffectiveSceneSlots } from "../scene-blueprint.js";
 import {
   findSiblingOverlapCandidates,
   getLatestDraft,
@@ -124,6 +127,9 @@ export interface ProductSummary extends Product {
   };
   sceneCount: number;
   approvedSceneCount: number;
+  expectedSceneCount: number;
+  missingSceneCount: number;
+  missingSlotIds: string[];
   hasPromptPack: boolean;
   latestDraft: ListingDraft | null;
   latestTask: AgentTask | null;
@@ -222,6 +228,7 @@ export interface BuildContactSheetResult {
   width: number;
   height: number;
   manifest: EvidenceSheetResult["manifest"];
+  cached?: boolean;
   sizingImages: Array<{
     id: string;
     role: ImageRole;
@@ -356,18 +363,65 @@ function contactSheetRelPath(shopId: string, productId: string): string {
   return `shops/${shopId}/products/${productId}/evidence/contact-sheet.jpg`;
 }
 
+function contactSheetMetaRelPath(shopId: string, productId: string): string {
+  return `shops/${shopId}/products/${productId}/evidence/contact-sheet.meta.json`;
+}
+
+/**
+ * Returns enabled slot IDs not covered by approved scene variants.
+ * Exact `preset_key` matches claim their slot first; unmatched variants
+ * fill remaining uncovered slots positionally in order.
+ */
+export function computeMissingSlotIds(
+  enabledSlots: ReadonlyArray<{ id: string }>,
+  approvedVariants: ReadonlyArray<{ preset_key?: string | null }>
+): string[] {
+  const enabledIds = new Set(enabledSlots.map((s) => s.id));
+  const covered = new Set<string>();
+  let unmatchedCount = 0;
+
+  for (const variant of approvedVariants) {
+    const key = variant.preset_key?.trim() || "";
+    if (key && enabledIds.has(key)) {
+      covered.add(key);
+    } else {
+      unmatchedCount += 1;
+    }
+  }
+
+  const missing: string[] = [];
+  for (const slot of enabledSlots) {
+    if (covered.has(slot.id)) continue;
+    if (unmatchedCount > 0) {
+      unmatchedCount -= 1;
+      continue;
+    }
+    missing.push(slot.id);
+  }
+  return missing;
+}
+
 export function listProducts(
   db: StudioDb,
   options: ListProductsOptions = {}
 ): ListProductsResult {
   const shopId = options.shopId || null;
   const shopPricingCache = new Map<string, ReturnType<typeof resolveShopPricing>>();
-  const getPricing = (id: string) => {
-    if (!shopPricingCache.has(id)) {
+  const shopSlotsCache = new Map<string, ReturnType<typeof resolveEffectiveSceneSlots>>();
+  const ensureShopCaches = (id: string) => {
+    if (!shopPricingCache.has(id) || !shopSlotsCache.has(id)) {
       const shop = requireShop(db, id);
       shopPricingCache.set(id, resolveShopPricing(shop));
+      shopSlotsCache.set(id, resolveEffectiveSceneSlots(shop.scene_slots));
     }
+  };
+  const getPricing = (id: string) => {
+    ensureShopCaches(id);
     return shopPricingCache.get(id)!;
+  };
+  const getSlots = (id: string) => {
+    ensureShopCaches(id);
+    return shopSlotsCache.get(id)!;
   };
 
   const countRows = (
@@ -471,6 +525,8 @@ export function listProducts(
     const latestDraft = getLatestDraft(db, row.id);
     const latestTask = listTasks(db, { productId: row.id, limit: 1 })[0] ?? null;
     const pricing = getPricing(row.shop_id);
+    const slots = getSlots(row.shop_id);
+    const missingSlotIds = computeMissingSlotIds(slots, gallery);
 
     return {
       ...product,
@@ -478,6 +534,9 @@ export function listProducts(
       imageCounts,
       sceneCount: variants.length,
       approvedSceneCount: gallery.length,
+      expectedSceneCount: slots.length,
+      missingSceneCount: missingSlotIds.length,
+      missingSlotIds,
       hasPromptPack,
       latestDraft,
       latestTask,
@@ -1135,6 +1194,15 @@ export function cloneProductToShop(
   return getProductDetail(db, newProductId, { assetStore: store })!;
 }
 
+interface ContactSheetMeta {
+  fingerprint: string;
+  tilesCount: number;
+  width: number;
+  height: number;
+  manifest: EvidenceSheetResult["manifest"];
+  builtAt: string;
+}
+
 export async function buildProductContactSheet(
   db: StudioDb,
   productId: string,
@@ -1142,6 +1210,7 @@ export async function buildProductContactSheet(
     dataDir?: string | null;
     assetStore?: AssetStore;
     allowRemoteFetch?: boolean;
+    forceRebuild?: boolean;
   } = {}
 ): Promise<BuildContactSheetResult> {
   const row = requireProductRow(db, productId);
@@ -1153,27 +1222,24 @@ export async function buildProductContactSheet(
     )
     .all(productId) as unknown as ProductImageRow[];
 
-  const sheet = await prepareEvidenceSheet({
-    productId,
-    assetStore: store,
-    referenceImageId: product.reference_image_id,
-    sizingImageIds: product.sizing_image_ids,
-    allowRemoteFetch: options.allowRemoteFetch ?? true,
-    images: imgRows.map((img) => ({
-      id: img.id,
-      role: (img.role as ImageRole) || "main",
-      sort_index: img.sort_index,
-      local_path: img.local_path,
-      remote_url: img.remote_url,
-      variation_name: img.variation_name,
-    })),
-  });
+  const evidenceImages: EvidenceImageInput[] = imgRows.map((img) => ({
+    id: img.id,
+    role: (img.role as ImageRole) || "main",
+    sort_index: img.sort_index,
+    local_path: img.local_path,
+    remote_url: img.remote_url,
+    variation_name: img.variation_name,
+  }));
 
   const relPath = contactSheetRelPath(row.shop_id, row.id);
-  const storedPath = store.writeAsset(relPath, sheet.contactSheetBuffer);
-  const absolutePath = store.resolvePath(storedPath);
-  const sizingSet = new Set(product.sizing_image_ids);
+  const metaRelPath = contactSheetMetaRelPath(row.shop_id, row.id);
+  const fingerprint = computeEvidenceFingerprint(
+    evidenceImages,
+    product.reference_image_id,
+    product.sizing_image_ids
+  );
 
+  const sizingSet = new Set(product.sizing_image_ids);
   const sizingImages = imgRows
     .filter((img) => sizingSet.has(img.id))
     .map((img) => ({
@@ -1184,6 +1250,60 @@ export async function buildProductContactSheet(
       publicUrl: img.local_path ? assetPublicUrl(img.local_path) : img.remote_url,
     }));
 
+  if (
+    !options.forceRebuild &&
+    store.assetExists(relPath) &&
+    store.assetExists(metaRelPath)
+  ) {
+    try {
+      const meta = JSON.parse(
+        store.readAsset(metaRelPath).toString("utf8")
+      ) as Partial<ContactSheetMeta>;
+      if (
+        meta.fingerprint === fingerprint &&
+        typeof meta.tilesCount === "number" &&
+        typeof meta.width === "number" &&
+        typeof meta.height === "number" &&
+        meta.manifest
+      ) {
+        return {
+          localPath: relPath,
+          absolutePath: store.resolvePath(relPath),
+          publicUrl: assetPublicUrl(relPath),
+          tilesCount: meta.tilesCount,
+          width: meta.width,
+          height: meta.height,
+          manifest: meta.manifest,
+          cached: true,
+          sizingImages,
+        };
+      }
+    } catch {
+      // Corrupt sidecar metadata falls through to a fresh rebuild.
+    }
+  }
+
+  const sheet = await prepareEvidenceSheet({
+    productId,
+    assetStore: store,
+    referenceImageId: product.reference_image_id,
+    sizingImageIds: product.sizing_image_ids,
+    allowRemoteFetch: options.allowRemoteFetch ?? true,
+    images: evidenceImages,
+  });
+
+  const storedPath = store.writeAsset(relPath, sheet.contactSheetBuffer);
+  const absolutePath = store.resolvePath(storedPath);
+  const metaPayload: ContactSheetMeta = {
+    fingerprint,
+    tilesCount: sheet.manifest.total_images,
+    width: sheet.width,
+    height: sheet.height,
+    manifest: sheet.manifest,
+    builtAt: nowIso(),
+  };
+  store.writeAsset(metaRelPath, Buffer.from(JSON.stringify(metaPayload, null, 2), "utf8"));
+
   return {
     localPath: storedPath,
     absolutePath,
@@ -1192,6 +1312,7 @@ export async function buildProductContactSheet(
     width: sheet.width,
     height: sheet.height,
     manifest: sheet.manifest,
+    cached: false,
     sizingImages,
   };
 }

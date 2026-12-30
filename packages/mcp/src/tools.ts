@@ -565,6 +565,112 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
   }),
 
   defineTool({
+    name: "studio_product_prepare_bundle",
+    description:
+      "One-call context + cached contact-sheet loader for a product. Returns product, shopRules (with resolved scene_slots), contactSheet, referenceImage, sizingImages, latestDraft, promptPack, variants, expectedSceneCount, and missingSlotIds.",
+    inputSchema: z.object({
+      productId: z.string().trim().min(1),
+      forceRebuildContactSheet: z.boolean().optional().default(false),
+      allowRemoteFetch: z.boolean().optional().default(true),
+    }),
+    handler: async (ctx, input) => {
+      const detail = getProductDetail(ctx.db, input.productId, {
+        dataDir: ctx.dataDir,
+        assetStore: ctx.assetStore,
+      });
+      if (!detail) {
+        throw new NotFoundError("Product");
+      }
+
+      const contactSheet = await buildProductContactSheet(
+        ctx.db,
+        input.productId,
+        {
+          dataDir: ctx.dataDir,
+          assetStore: ctx.assetStore,
+          allowRemoteFetch: input.allowRemoteFetch,
+          ...(input.forceRebuildContactSheet ? { forceRebuild: true } : {}),
+        } as Parameters<typeof buildProductContactSheet>[2]
+      );
+
+      const sceneSlots = resolveEffectiveSceneSlots(detail.shop.scene_slots);
+      const shopRules = {
+        shop_id: detail.shop.id,
+        shop_name: detail.shop.shop_name,
+        niche: detail.shop.niche,
+        voice: detail.shop.voice,
+        brand_profile: detail.shop.brand_profile,
+        seo_rules: detail.shop.seo_rules,
+        formatting_rules: detail.shop.formatting_rules,
+        description_structure: detail.shop.description_structure,
+        banned_language: detail.shop.banned_language,
+        policy_footer: detail.shop.policy_footer,
+        require_policy_footer: detail.shop.require_policy_footer,
+        scene_design_theme: detail.shop.scene_design_theme,
+        scene_slots: sceneSlots,
+      };
+
+      const referenceImageRaw =
+        detail.images.find(
+          (img) => img.id === detail.product.reference_image_id
+        ) ??
+        detail.images.find((img) => img.role === "main") ??
+        detail.images[0] ??
+        null;
+
+      const referenceImage = referenceImageRaw
+        ? {
+            id: referenceImageRaw.id,
+            role: referenceImageRaw.role,
+            localPath: referenceImageRaw.local_path,
+            absolutePath: resolveAbsoluteIfExists(
+              ctx.assetStore,
+              referenceImageRaw.local_path
+            ),
+            publicUrl: referenceImageRaw.url,
+            remoteUrl: referenceImageRaw.remote_url,
+          }
+        : null;
+
+      const sizingSet = new Set(detail.product.sizing_image_ids);
+      const sizingImages = detail.images
+        .filter((img) => sizingSet.has(img.id))
+        .map((img) => ({
+          id: img.id,
+          role: img.role,
+          localPath: img.local_path,
+          absolutePath: resolveAbsoluteIfExists(ctx.assetStore, img.local_path),
+          publicUrl: img.url,
+          remoteUrl: img.remote_url,
+        }));
+
+      const enabledSlots = sceneSlots.filter((slot) => slot.enabled !== false);
+      const expectedSceneCount = enabledSlots.length;
+      const approvedPresetKeys = new Set(
+        detail.variants
+          .filter((variant) => variant.approved && variant.preset_key)
+          .map((variant) => variant.preset_key as string)
+      );
+      const missingSlotIds = enabledSlots
+        .map((slot) => slot.id)
+        .filter((slotId) => !approvedPresetKeys.has(slotId));
+
+      return {
+        product: detail.product,
+        shopRules,
+        contactSheet,
+        referenceImage,
+        sizingImages,
+        latestDraft: detail.latestDraft,
+        promptPack: detail.promptPack,
+        variants: detail.variants,
+        expectedSceneCount,
+        missingSlotIds,
+      };
+    },
+  }),
+
+  defineTool({
     name: "studio_draft_save",
     description:
       "Save a new versioned listing draft. Automatically runs the Etsy/Google/Pinterest SEO scorecard, Etsy character/banned-phrase validation, and cross-shop sibling overlap check.",
@@ -975,6 +1081,19 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
       progressMessage: z.string().max(1000).optional(),
       result: z.record(z.string(), z.unknown()).nullable().optional(),
       errorMessage: z.string().max(2000).nullable().optional(),
+      stageEvent: z
+        .object({
+          stage: z.string().trim().min(1).max(60),
+          status: z.enum(["started", "done", "warn", "failed", "info"]),
+          note: z.string().trim().min(1).max(500),
+          metrics: z
+            .record(
+              z.string(),
+              z.union([z.string(), z.number(), z.boolean(), z.null()])
+            )
+            .optional(),
+        })
+        .optional(),
     }),
     handler: async (ctx, input) => {
       const task = updateTask(ctx.db, input.taskId, {
@@ -983,6 +1102,7 @@ export const STUDIO_TOOLS: readonly StudioToolSpec[] = [
         progressMessage: input.progressMessage,
         result: input.result,
         errorMessage: input.errorMessage,
+        stageEvent: input.stageEvent,
       });
 
       await ctx.notify({
