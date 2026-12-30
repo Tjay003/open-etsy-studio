@@ -463,6 +463,13 @@ export const studioApi = {
       "Could not open Google Flow sign-in window",
     ),
 
+  verifyFlowAuth: () =>
+    apiRequest<{ ok: boolean } & FlowStatusInfo>(
+      "/api/flow/verify",
+      jsonInit("POST", {}),
+      "Could not verify Google Flow session",
+    ),
+
   runFlowDirect: (payload: {
     productIds: string[];
     shopId?: string;

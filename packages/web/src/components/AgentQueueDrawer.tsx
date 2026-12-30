@@ -145,6 +145,17 @@ export function AgentQueueDrawer({
   }, [open, shopId, refreshToken]);
 
   useEffect(() => {
+    if (!open || !flowStatus?.loginInProgress) return;
+    const timer = window.setInterval(() => {
+      studioApi
+        .getFlowStatus()
+        .then((info) => setFlowStatus(info))
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [open, flowStatus?.loginInProgress]);
+
+  useEffect(() => {
     if (!open || confirmMode !== null || inspectedTaskId !== null) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -229,61 +240,71 @@ export function AgentQueueDrawer({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hair bg-bg-2/60 px-5 py-2">
-            <div className="flex items-center gap-2 text-xs">
-              {flowStatus?.profileInitialized ? (
-                <span className="chip border-line bg-ok-bg text-ok-fg">
-                  <Sparkles size={11} aria-hidden="true" />
-                  <span>Google Flow Ready</span>
-                </span>
-              ) : (
-                <span className="chip border-hair bg-card text-muted">
-                  <span>{flowStatus ? "Flow not signed in" : "Flow status unavailable"}</span>
-                </span>
-              )}
-              {flowStatus?.loginInProgress && (
-                <Loader2 size={13} className="animate-spin text-accent-text" aria-hidden="true" />
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {flowStatus?.availableBrowsers && flowStatus.availableBrowsers.length > 0 && (
-                <select
-                  aria-label="Google Flow browser"
-                  value={flowStatus.browserPreference ?? "auto"}
-                  onChange={(e) =>
-                    void handleChangeFlowBrowser(e.target.value as FlowBrowserPreference)
-                  }
-                  className="min-h-[28px] rounded-control border border-line bg-card px-2 text-[11px] font-semibold text-ink"
-                >
-                  <option value="auto">
-                    {(() => {
-                      const def = flowStatus.availableBrowsers?.find((b) => b.isSystemDefault);
-                      return def ? `Default (${def.name})` : "Auto";
-                    })()}
-                  </option>
-                  {flowStatus.availableBrowsers.map((b) => (
-                    <option key={b.id} value={b.id} disabled={!b.installed}>
-                      {b.name}{b.installed ? "" : " (missing)"}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <button
-                type="button"
-                disabled={launchingFlow || Boolean(flowStatus?.loginInProgress)}
-                onClick={() => void handleLaunchFlowLogin()}
-                className="btn-secondary min-h-[28px] px-2.5 text-[11px] disabled:opacity-60"
-              >
-                {launchingFlow || flowStatus?.loginInProgress ? (
-                  <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+          <div className="space-y-1.5 border-b border-hair bg-bg-2/60 px-5 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs">
+                {flowStatus?.signedIn ? (
+                  <span className="chip border-line bg-ok-bg text-ok-fg">
+                    <Sparkles size={11} aria-hidden="true" />
+                    <span>Google Flow Ready</span>
+                  </span>
                 ) : (
-                  <Sparkles size={12} aria-hidden="true" />
+                  <span className="chip border-hair bg-card text-muted">
+                    <span>{flowStatus ? "Flow not signed in" : "Flow status unavailable"}</span>
+                  </span>
                 )}
-                <span>
-                  {flowStatus?.profileInitialized ? "Reconnect Flow" : "Connect Google Flow"}
-                </span>
-              </button>
+                {flowStatus?.loginInProgress && (
+                  <Loader2 size={13} className="animate-spin text-accent-text" aria-hidden="true" />
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {flowStatus?.availableBrowsers && flowStatus.availableBrowsers.length > 0 && (
+                  <select
+                    aria-label="Google Flow browser"
+                    value={flowStatus.browserPreference ?? "auto"}
+                    onChange={(e) =>
+                      void handleChangeFlowBrowser(e.target.value as FlowBrowserPreference)
+                    }
+                    className="min-h-[28px] rounded-control border border-line bg-card px-2 text-[11px] font-semibold text-ink"
+                  >
+                    <option value="auto">
+                      {(() => {
+                        const def = flowStatus.availableBrowsers?.find((b) => b.isSystemDefault);
+                        return def ? `Default (${def.name})` : "Auto";
+                      })()}
+                    </option>
+                    {flowStatus.availableBrowsers.map((b) => (
+                      <option key={b.id} value={b.id} disabled={!b.installed}>
+                        {b.name}{b.installed ? "" : " (missing)"}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  disabled={launchingFlow || Boolean(flowStatus?.loginInProgress)}
+                  onClick={() => void handleLaunchFlowLogin()}
+                  className="btn-secondary min-h-[28px] px-2.5 text-[11px] disabled:opacity-60"
+                >
+                  {launchingFlow || flowStatus?.loginInProgress ? (
+                    <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles size={12} aria-hidden="true" />
+                  )}
+                  <span>
+                    {flowStatus?.signedIn ? "Reconnect Flow" : "Connect Google Flow"}
+                  </span>
+                </button>
+              </div>
             </div>
+            {flowStatus?.loginInProgress && (
+              <p className="text-[11px] font-semibold text-accent-text">
+                Sign in on Google Flow in the browser window, then close that window to confirm.
+              </p>
+            )}
+            {!flowStatus?.signedIn && !flowStatus?.loginInProgress && flowStatus?.lastLoginError && (
+              <p className="text-[11px] font-medium text-danger-fg">{flowStatus.lastLoginError}</p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 border-b border-hair bg-card px-5 py-2.5">

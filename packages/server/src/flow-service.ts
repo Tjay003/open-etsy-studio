@@ -29,6 +29,7 @@ export interface FlowBrowserOption {
 }
 
 const FLOW_BROWSER_SETTING_KEY = "flow_browser_preference";
+const AUTH_STATE_FILENAME = "oes-flow-auth.json";
 
 export interface FlowConfigInput {
   model?: string;
@@ -86,6 +87,9 @@ export interface FlowStatusInfo {
   profileDir: string;
   profileInitialized: boolean;
   cookiesFound: boolean;
+  signedIn: boolean;
+  verifiedAt: string | null;
+  lastLoginError: string | null;
   loginInProgress: boolean;
   activeTaskIds: string[];
 }
@@ -109,6 +113,7 @@ export interface FlowService {
   getStatus(): FlowStatusInfo;
   setBrowserPreference(pref: FlowBrowserPreference): FlowStatusInfo;
   launchLogin(): { ok: boolean; alreadyRunning: boolean; status: FlowStatusInfo };
+  verifyAuth(): Promise<FlowStatusInfo>;
   runFlowTasks(input: RunFlowTasksInput): {
     started: boolean;
     taskIds: string[];
@@ -285,18 +290,72 @@ function resolveActiveBrowser(
   return null;
 }
 
+function readAuthState(profileDir: string): {
+  verified?: boolean;
+  reason?: string | null;
+  checkedAt?: string | null;
+} | null {
+  try {
+    const filePath = path.join(profileDir, AUTH_STATE_FILENAME);
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
+    return parsed && typeof parsed === "object"
+      ? {
+          verified: parsed.verified === true,
+          reason: typeof parsed.reason === "string" ? parsed.reason : null,
+          checkedAt: typeof parsed.checkedAt === "string" ? parsed.checkedAt : null,
+        }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeAuthState(
+  profileDir: string,
+  state: { verified: boolean; reason: string | null }
+): void {
+  try {
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(profileDir, AUTH_STATE_FILENAME),
+      JSON.stringify({ ...state, checkedAt: new Date().toISOString() }, null, 2),
+      "utf8"
+    );
+  } catch {
+    // Ignore auth-state write failures.
+  }
+}
+
 function checkProfileCookies(profileDir: string): {
   profileInitialized: boolean;
   cookiesFound: boolean;
+  signedIn: boolean;
+  verifiedAt: string | null;
+  lastLoginError: string | null;
 } {
   if (!fs.existsSync(profileDir)) {
-    return { profileInitialized: false, cookiesFound: false };
+    return {
+      profileInitialized: false,
+      cookiesFound: false,
+      signedIn: false,
+      verifiedAt: null,
+      lastLoginError: null,
+    };
   }
   const cookiesNetwork = path.join(profileDir, "Default", "Network", "Cookies");
   const cookiesLegacy = path.join(profileDir, "Default", "Cookies");
   const cookiesFound =
     fs.existsSync(cookiesNetwork) || fs.existsSync(cookiesLegacy);
-  return { profileInitialized: true, cookiesFound };
+  const authState = readAuthState(profileDir);
+  const signedIn = Boolean(cookiesFound && authState?.verified === true);
+  return {
+    profileInitialized: true,
+    cookiesFound,
+    signedIn,
+    verifiedAt: signedIn ? authState?.checkedAt ?? null : null,
+    lastLoginError: authState?.verified === false ? authState.reason ?? null : null,
+  };
 }
 
 /**
@@ -550,6 +609,7 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
   const runnerScript = path.join(repoRoot, "scripts", "flow-runner.mjs");
 
   let loginChild: ChildProcess | null = null;
+  let lastLoginErrorOverride: string | null = null;
   const activeByTaskId = new Map<string, ActiveFlowBatch>();
   const activeBatches = new Set<ActiveFlowBatch>();
 
@@ -580,7 +640,13 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       activeBrowser,
       activeProfileDir,
     } = resolveBrowserState();
-    const { profileInitialized, cookiesFound } = checkProfileCookies(activeProfileDir);
+    const {
+      profileInitialized,
+      cookiesFound,
+      signedIn,
+      verifiedAt,
+      lastLoginError,
+    } = checkProfileCookies(activeProfileDir);
     return {
       browserFound: Boolean(activeBrowser?.installed),
       browserId: activeBrowser?.id ?? null,
@@ -592,7 +658,10 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       profileDir: activeProfileDir,
       profileInitialized,
       cookiesFound,
-      loginInProgress: loginChild !== null,
+      signedIn,
+      verifiedAt,
+      lastLoginError: signedIn ? null : lastLoginErrorOverride ?? lastLoginError,
+      loginInProgress: loginChild !== null && loginChild.exitCode === null,
       activeTaskIds: [...activeByTaskId.keys()],
     };
   };
@@ -613,9 +682,11 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
   };
 
   const launchLogin = () => {
-    if (loginChild) {
+    if (loginChild && loginChild.exitCode === null) {
       return { ok: true, alreadyRunning: true, status: getStatus() };
     }
+    loginChild = null;
+    lastLoginErrorOverride = null;
     const { activeBrowser, activeProfileDir } = resolveBrowserState();
     fs.mkdirSync(activeProfileDir, { recursive: true });
     const args = [runnerScript, "--login-only", "--profile", activeProfileDir];
@@ -627,16 +698,33 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       stdio: ["ignore", "pipe", "pipe"],
     });
     loginChild = child;
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
     broadcastFlowStatus("Opened Google Flow sign-in browser window.");
 
     const onDone = (code: number | null) => {
       if (loginChild === child) {
         loginChild = null;
       }
+      const parsed = parseFlowResultJson(stdout);
+      if (parsed?.ok) {
+        lastLoginErrorOverride = null;
+      } else {
+        lastLoginErrorOverride =
+          parsed?.error ||
+          stderr.trim().slice(-300) ||
+          (code === 0 ? null : "Google Flow sign-in was not detected.");
+      }
       broadcastFlowStatus(
-        code === 0
-          ? "Google Flow login window closed."
-          : "Google Flow login window exited."
+        parsed?.ok
+          ? "Google Flow sign-in verified."
+          : lastLoginErrorOverride || "Google Flow sign-in window closed."
       );
     };
 
@@ -644,6 +732,45 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
     child.once("error", () => onDone(1));
 
     return { ok: true, alreadyRunning: false, status: getStatus() };
+  };
+
+  const verifyAuth = async (): Promise<FlowStatusInfo> => {
+    const { activeBrowser, activeProfileDir } = resolveBrowserState();
+    if (!activeBrowser?.path || !fs.existsSync(activeProfileDir)) {
+      lastLoginErrorOverride = !activeBrowser?.path
+        ? "No supported Chromium browser found."
+        : "No saved browser profile yet — click Connect Google Flow.";
+      return getStatus();
+    }
+    await new Promise<void>((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [runnerScript, "--verify-only", "--profile", activeProfileDir, "--browser", activeBrowser.path!],
+        { cwd: repoRoot, stdio: ["ignore", "pipe", "pipe"] }
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout?.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.once("exit", () => {
+        const parsed = parseFlowResultJson(stdout);
+        lastLoginErrorOverride = parsed?.ok
+          ? null
+          : parsed?.error || stderr.trim().slice(-300) || "Google Flow is not signed in.";
+        resolve();
+      });
+      child.once("error", () => {
+        lastLoginErrorOverride = "Failed to verify Google Flow session.";
+        resolve();
+      });
+    });
+    const status = getStatus();
+    broadcastFlowStatus(status.signedIn ? "Google Flow session verified." : "Google Flow not signed in.");
+    return status;
   };
 
   const runFlowTasks = (input: RunFlowTasksInput) => {
@@ -782,6 +909,14 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       }
 
       const parsed = parseFlowResultJson(stdout);
+      if (parsed?.status === "auth_required") {
+        writeAuthState(activeProfileDir, {
+          verified: false,
+          reason: parsed.error || "Google Flow sign-in required.",
+        });
+        lastLoginErrorOverride = parsed.error || "Google Flow sign-in required.";
+        broadcastFlowStatus("Google Flow sign-in required.");
+      }
       const resultsByTaskId = new Map<string, FlowRunnerItemResult>();
       const resultsByProductId = new Map<string, FlowRunnerItemResult>();
       for (const item of parsed?.results ?? []) {
@@ -934,6 +1069,7 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
     getStatus,
     setBrowserPreference,
     launchLogin,
+    verifyAuth,
     runFlowTasks,
     cancelTask,
     close,

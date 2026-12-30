@@ -233,4 +233,30 @@ describe("@open-etsy-studio/server flow & task routes", () => {
     });
     expect(autoRes.status).toBe(200);
   });
+
+  it("GET /api/flow/status reports signedIn accurately based on Cookies + oes-flow-auth.json", async () => {
+    const res1 = await ctx.app.request("/api/flow/status");
+    const status1 = (await res1.json()) as { profileDir: string; signedIn: boolean };
+    expect(status1.signedIn).toBe(false);
+
+    // Folder exists without verified auth state -> must still be false
+    fs.mkdirSync(path.join(status1.profileDir, "Default", "Network"), { recursive: true });
+    fs.writeFileSync(path.join(status1.profileDir, "Default", "Network", "Cookies"), "dummy");
+    const res2 = await ctx.app.request("/api/flow/status");
+    const status2 = (await res2.json()) as { signedIn: boolean; cookiesFound: boolean };
+    expect(status2.cookiesFound).toBe(true);
+    expect(status2.signedIn).toBe(false);
+
+    // Verified auth state + Cookies -> true
+    fs.writeFileSync(
+      path.join(status1.profileDir, "oes-flow-auth.json"),
+      JSON.stringify({ verified: true, reason: null, checkedAt: new Date().toISOString() })
+    );
+    const res3 = await ctx.app.request("/api/flow/status");
+    const status3 = (await res3.json()) as { signedIn: boolean };
+    expect(status3.signedIn).toBe(true);
+
+    // Cleanup synthetic auth file
+    fs.rmSync(status1.profileDir, { recursive: true, force: true });
+  });
 });

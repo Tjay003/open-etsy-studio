@@ -2359,6 +2359,11 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     return c.json({ ok: true, ...flowService.getStatus() });
   });
 
+  app.post("/api/flow/verify", async (c) => {
+    const status = await flowService.verifyAuth();
+    return c.json({ ok: true, ...status });
+  });
+
   app.post("/api/flow/run", async (c) => {
     const body = flowRunSchema.parse(await c.req.json());
     const firstDetail = getProductDetail(db, body.productIds[0]!, { assetStore });

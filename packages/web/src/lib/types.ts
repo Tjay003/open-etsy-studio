@@ -259,6 +259,10 @@ export interface FlowStatusInfo {
   availableBrowsers?: FlowBrowserOption[];
   profileDir: string;
   profileInitialized: boolean;
+  cookiesFound?: boolean;
+  signedIn?: boolean;
+  verifiedAt?: string | null;
+  lastLoginError?: string | null;
   loginInProgress: boolean;
   activeTaskIds: string[];
 }

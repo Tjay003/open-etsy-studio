@@ -16,7 +16,7 @@
  *   node scripts/flow-runner.mjs --product <productId> --dry-run
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -26,6 +26,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
 
+const AUTH_STATE_FILENAME = "oes-flow-auth.json";
 const MIN_FULL_RES_BYTES = 40_000;
 const AUTH_CHECK_TIMEOUT_MS = 12_000;
 const TOP_UP_TIMEOUT_MS = 90_000;
@@ -73,6 +74,7 @@ function parseArgs(argv) {
     browser: null,
     dryRun: false,
     loginOnly: false,
+    verifyOnly: false,
     checkAuth: false,
     keepTmp: false,
   };
@@ -97,6 +99,7 @@ function parseArgs(argv) {
         }
       }
     } else if (a === "--check-auth") opts.checkAuth = true;
+    else if (a === "--verify-only") opts.verifyOnly = true;
     else if (a === "--server") opts.server = argv[++i];
     else if (a === "--model") opts.model = argv[++i];
     else if (a === "--ratio") opts.ratio = argv[++i];
@@ -191,16 +194,41 @@ function detectBrowser(explicitPath) {
   return info.path;
 }
 
+function writeAuthState(profileDir, state) {
+  fs.mkdirSync(profileDir, { recursive: true });
+  const filePath = path.join(profileDir, AUTH_STATE_FILENAME);
+  fs.writeFileSync(
+    filePath,
+    JSON.stringify({ ...state, checkedAt: new Date().toISOString() }, null, 2),
+    "utf8"
+  );
+}
+
+function readAuthState(profileDir) {
+  try {
+    const filePath = path.join(profileDir, AUTH_STATE_FILENAME);
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function checkProfileCookies(profileDir) {
   const profileInitialized = fs.existsSync(profileDir);
   if (!profileInitialized) {
-    return { profileInitialized: false, cookiesFound: false };
+    return { profileInitialized: false, cookiesFound: false, signedIn: false, lastAuthError: null };
   }
   const cookiesNetwork = path.join(profileDir, "Default", "Network", "Cookies");
   const cookiesLegacy = path.join(profileDir, "Default", "Cookies");
+  const cookiesFound = fs.existsSync(cookiesNetwork) || fs.existsSync(cookiesLegacy);
+  const authState = readAuthState(profileDir);
   return {
     profileInitialized: true,
-    cookiesFound: fs.existsSync(cookiesNetwork) || fs.existsSync(cookiesLegacy),
+    cookiesFound,
+    signedIn: Boolean(cookiesFound && authState?.verified === true),
+    lastAuthError: authState?.verified === false ? authState.reason || null : null,
   };
 }
 
@@ -395,13 +423,23 @@ async function checkAuthenticatedFast(page, timeoutMs = AUTH_CHECK_TIMEOUT_MS) {
   const signInLocator = page
     .getByRole("button", { name: /Sign in/i })
     .or(page.getByRole("link", { name: /Sign in/i }));
+  const marketingCtaLocator = page
+    .getByRole("button", { name: /Create with Google Flow/i })
+    .or(page.getByRole("link", { name: /Create with Google Flow/i }));
 
   while (Date.now() - start < timeoutMs) {
-    if (page.url().includes("accounts.google.com")) {
+    const currentUrl = page.url();
+    if (currentUrl.includes("accounts.google.com")) {
       return { ok: false, reason: "Redirected to Google Sign-In (accounts.google.com)." };
+    }
+    if (currentUrl.includes("/about")) {
+      return { ok: false, reason: "Redirected to Google Flow landing page (/about) — not signed in." };
     }
     if (await loggedInLocator.first().isVisible().catch(() => false)) {
       return { ok: true, reason: null };
+    }
+    if (await marketingCtaLocator.first().isVisible().catch(() => false)) {
+      return { ok: false, reason: "Google Flow shows 'Create with Google Flow' — not signed in." };
     }
     if (await signInLocator.first().isVisible().catch(() => false)) {
       return { ok: false, reason: "Google Flow shows Sign-In button instead of Projects/New project." };
@@ -409,6 +447,44 @@ async function checkAuthenticatedFast(page, timeoutMs = AUTH_CHECK_TIMEOUT_MS) {
     await page.waitForTimeout(500);
   }
   return { ok: false, reason: "Timed out checking Google Flow session (12s)." };
+}
+
+async function verifyProfileHeadless(browserPath, profileDir) {
+  const { chromium } = await import("playwright-core");
+  const context = await chromium.launchPersistentContext(profileDir, {
+    executablePath: browserPath,
+    headless: true,
+    ignoreDefaultArgs: ["--enable-automation", "--no-sandbox"],
+    viewport: { width: 1440, height: 900 },
+  });
+  try {
+    const page = context.pages()[0] || (await context.newPage());
+    await page.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
+    return await checkAuthenticatedFast(page, AUTH_CHECK_TIMEOUT_MS);
+  } finally {
+    await context.close();
+  }
+}
+
+async function launchGenuineLoginBrowser(browserPath, profileDir) {
+  fs.mkdirSync(profileDir, { recursive: true });
+  console.log(
+    `[flow-runner] Opening unmodified ${path.basename(browserPath)} for sign-in (no automation flags). Sign in to Google Flow, then close that browser window to verify.`
+  );
+  await new Promise((resolve, reject) => {
+    const child = spawn(
+      browserPath,
+      [
+        `--user-data-dir=${profileDir}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "https://flow.google.com/",
+      ],
+      { stdio: "ignore" }
+    );
+    child.once("exit", () => resolve());
+    child.once("error", reject);
+  });
 }
 
 async function configureImageDefaults(page, opts) {
@@ -897,20 +973,24 @@ async function main() {
   // Non-interactive auth/browser probe (no window launched)
   if (opts.checkAuth) {
     const browser = detectBrowserOptional(opts.browser);
-    const { profileInitialized, cookiesFound } = checkProfileCookies(opts.profileDir);
+    const { profileInitialized, cookiesFound, signedIn, lastAuthError } = checkProfileCookies(opts.profileDir);
     const payload = {
-      ok: browser.found && cookiesFound,
+      ok: browser.found && signedIn,
       status: !browser.found
         ? "browser_missing"
-        : cookiesFound
-          ? "cookies_present"
-          : "auth_required",
+        : signedIn
+          ? "logged_in"
+          : cookiesFound
+            ? "cookies_present"
+            : "auth_required",
       browserFound: browser.found,
       browserName: browser.name,
       browserPath: browser.path,
       profileDir: opts.profileDir,
       profileInitialized,
       cookiesFound,
+      signedIn,
+      lastAuthError,
     };
     console.log(JSON.stringify(payload));
     return;
@@ -918,8 +998,45 @@ async function main() {
 
   const browserPath = detectBrowser(opts.browser);
 
-  if (!opts.loginOnly && opts.products.length === 0) {
-    throw new Error("Provide --product <id> or --products <id1,id2> (or --login-only / --check-auth).");
+  if (!opts.loginOnly && !opts.verifyOnly && opts.products.length === 0) {
+    throw new Error("Provide --product <id> or --products <id1,id2> (or --login-only / --verify-only / --check-auth).");
+  }
+
+  // Genuine unmodified browser login (zero Playwright automation flags or --no-sandbox banner)
+  if (opts.loginOnly) {
+    await launchGenuineLoginBrowser(browserPath, opts.profileDir);
+    await new Promise((r) => setTimeout(r, 1000));
+    const auth = await verifyProfileHeadless(browserPath, opts.profileDir);
+    writeAuthState(opts.profileDir, {
+      verified: auth.ok,
+      reason: auth.reason,
+      browserName: path.basename(browserPath),
+    });
+    if (auth.ok) {
+      console.log("[flow-runner] Google Flow session verified and saved.");
+      emitResult({ ok: true, status: "logged_in", verified: true });
+    } else {
+      emitResult({ ok: false, status: "auth_required", verified: false, error: auth.reason });
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  // Headless verification only (no visible window)
+  if (opts.verifyOnly) {
+    const auth = await verifyProfileHeadless(browserPath, opts.profileDir);
+    writeAuthState(opts.profileDir, {
+      verified: auth.ok,
+      reason: auth.reason,
+      browserName: path.basename(browserPath),
+    });
+    if (auth.ok) {
+      emitResult({ ok: true, status: "logged_in", verified: true });
+    } else {
+      emitResult({ ok: false, status: "auth_required", verified: false, error: auth.reason });
+      process.exitCode = 1;
+    }
+    return;
   }
 
   if (opts.dryRun) {
@@ -969,6 +1086,7 @@ async function main() {
   const context = await chromium.launchPersistentContext(opts.profileDir, {
     executablePath: browserPath,
     headless: false,
+    ignoreDefaultArgs: ["--enable-automation", "--no-sandbox"],
     viewport: { width: 1440, height: 900 },
     acceptDownloads: true,
   });
@@ -977,25 +1095,18 @@ async function main() {
     const firstPage = context.pages()[0] || (await context.newPage());
     await firstPage.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
 
-    if (opts.loginOnly) {
-      const loggedIn = await waitForLogin(firstPage, opts.loginTimeoutSec);
-      if (!loggedIn) {
-        emitResult({ ok: false, status: "auth_required", error: "Timed out waiting for Google Flow sign-in." });
-        process.exitCode = 1;
-        return;
-      }
-      console.log("[flow-runner] Login saved in persistent profile! You can now run with --product <id>.");
-      emitResult({ ok: true, status: "logged_in" });
-      return;
-    }
-
     // Fast 12s auth check in normal generation mode (never stall 180s)
     const auth = await checkAuthenticatedFast(firstPage, AUTH_CHECK_TIMEOUT_MS);
+    writeAuthState(opts.profileDir, {
+      verified: auth.ok,
+      reason: auth.reason,
+      browserName: path.basename(browserPath),
+    });
     if (!auth.ok) {
       const results = opts.products.map((productId) =>
         makeEmptyResult(productId, opts.taskMap[productId] || null, "auth_required", auth.reason)
       );
-      emitResult({ ok: false, status: "auth_required", results });
+      emitResult({ ok: false, status: "auth_required", results, error: auth.reason });
       return;
     }
 
