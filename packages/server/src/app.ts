@@ -110,6 +110,10 @@ import {
 } from "@open-etsy-studio/core";
 import { LiveBridgeHub } from "./bridge.js";
 import {
+  createCliWorkerService,
+  type CliWorkerService,
+} from "./cli-worker-service.js";
+import {
   buildFlowManifest,
   createFlowService,
   type FlowConfigInput,
@@ -141,6 +145,7 @@ export interface StudioAppContext {
   db: StudioDb;
   assetStore: AssetStore;
   sseBus: StudioSseBus;
+  cliWorkerService?: CliWorkerService;
   liveBridge: LiveBridgeHub;
   internalToken: string;
   dataDir: string;
@@ -841,6 +846,13 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     dataDir,
     sseBus,
     repoRoot: getDefaultRepoRoot(),
+  });
+  const cliWorkerService = createCliWorkerService({
+    db,
+    assetStore,
+    dataDir,
+    sseBus,
+    flowService,
   });
   const watchdogTimer = setInterval(() => {
     try {
@@ -2341,6 +2353,18 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     return c.json(manifest);
   });
 
+  app.get("/api/worker/status", (c) => {
+    return c.json(cliWorkerService.getStatus());
+  });
+
+  app.post("/api/worker/config", async (c) => {
+    const body = z
+      .object({ enabled: z.boolean() })
+      .parse(await c.req.json());
+    const status = cliWorkerService.setEnabled(body.enabled);
+    return c.json({ ok: true, ...status });
+  });
+
   app.get("/api/flow/status", (c) => {
     return c.json(flowService.getStatus());
   });
@@ -2537,14 +2561,29 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       }))
     );
 
+    const payloadObj = (body.payload ?? {}) as Record<string, unknown>;
+    const skipLocal =
+      Boolean(payloadObj.skipLocalWorker) || Boolean(payloadObj.serverManaged);
+    const autoHandled =
+      !skipLocal &&
+      tasks.length > 0 &&
+      tasks.every((t) => Boolean(t.product_id)) &&
+      cliWorkerService.canAutoHandle(body.kind as TaskKind);
+
     sseBus.broadcast({
       type: "task.queued",
       shopId: body.shopId,
       taskId: tasks[0]?.id ?? null,
-      payload: { count: tasks.length, kind: body.kind },
+      payload: { count: tasks.length, kind: body.kind, localWorker: autoHandled },
     });
-    liveBridge.notifyTaskQueued({ shopId: body.shopId, kind: body.kind });
-    return c.json({ tasks, queued: tasks.length }, 201);
+    if (autoHandled) {
+      void cliWorkerService.runTasks(tasks, runtimeServerUrl).catch((err) => {
+        console.error("[studio-server] cliWorkerService.runTasks failed:", err);
+      });
+    } else {
+      liveBridge.notifyTaskQueued({ shopId: body.shopId, kind: body.kind });
+    }
+    return c.json({ tasks, queued: tasks.length, localWorker: autoHandled }, 201);
   });
 
   app.post("/api/tasks/cancel-all", async (c) => {
@@ -2579,6 +2618,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
 
   app.post("/api/tasks/:taskId/cancel", (c) => {
     const taskId = c.req.param("taskId");
+    cliWorkerService.cancelTask(taskId);
     flowService.cancelTask(taskId);
     const task = updateTask(db, taskId, {
       status: "cancelled",
@@ -2602,15 +2642,23 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
   app.post("/api/tasks/:taskId/retry", (c) => {
     const taskId = c.req.param("taskId");
     const task = retryTask(db, taskId);
+    const autoHandled =
+      Boolean(task.product_id) && cliWorkerService.canAutoHandle(task.kind);
     sseBus.broadcast({
       type: "task.queued",
       shopId: task.shop_id,
       productId: task.product_id,
       taskId: task.id,
-      payload: { kind: task.kind, retriedFrom: taskId },
+      payload: { kind: task.kind, retriedFrom: taskId, localWorker: autoHandled },
     });
-    liveBridge.notifyTaskQueued({ shopId: task.shop_id, kind: task.kind });
-    return c.json({ task }, 201);
+    if (autoHandled) {
+      void cliWorkerService.runTasks([task], runtimeServerUrl).catch((err) => {
+        console.error("[studio-server] cliWorkerService.runTasks retry failed:", err);
+      });
+    } else {
+      liveBridge.notifyTaskQueued({ shopId: task.shop_id, kind: task.kind });
+    }
+    return c.json({ task, localWorker: autoHandled }, 201);
   });
 
   // ------------------------------------------------------------------
@@ -2991,6 +3039,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
 
   const close = () => {
     clearInterval(watchdogTimer);
+    cliWorkerService.close();
     flowService.close();
     if (ownsLiveBridge) liveBridge.close();
     if (ownsSseBus) sseBus.close();

@@ -16,6 +16,33 @@ export {
 } from "./bridge.js";
 export { StudioSseBus, SSE_KEEPALIVE_INTERVAL_MS, type StudioSseEvent } from "./sse.js";
 export { openBrowser } from "./launcher.js";
+export {
+  buildProviderInvocation,
+  buildSpawnPlan,
+  fenceSiblingData,
+  fenceSupplierData,
+  killProcessTree,
+  resolveAgyFastModel,
+  resolveExecutable,
+  sanitizeUntrusted,
+  type CliProviderName,
+} from "./cli-sandbox.js";
+export {
+  buildCombinedCopyAndPromptsPrompt,
+  buildCopyOnlyPrompt,
+  buildScenePromptsOnlyPrompt,
+  buildTileZoomGuidance,
+  COPYWRITING_SYSTEM_PROMPT,
+  parseCliJsonOutput,
+} from "./cli-prompts.js";
+export {
+  createCliWorkerService,
+  type CliCommandExecutor,
+  type CliExecResult,
+  type CliWorkerService,
+  type CliWorkerServiceOptions,
+  type CliWorkerStatus,
+} from "./cli-worker-service.js";
 
 export interface StartStudioServerOptions
   extends Omit<CreateStudioAppOptions, "dataDir" | "port" | "host"> {
