@@ -657,17 +657,80 @@ async function acceptAgreeIfVisible(page) {
   }
 }
 
+function createAsyncMutex() {
+  let chain = Promise.resolve();
+  return async (fn) => {
+    let release;
+    const next = new Promise((resolve) => {
+      release = resolve;
+    });
+    const prev = chain;
+    chain = chain.then(() => next);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+}
+
+async function withForeground(opts, page, fn) {
+  const run = async () => {
+    await page.bringToFront().catch(() => {});
+    await page.waitForTimeout(150);
+    return fn();
+  };
+  if (opts?.fgLock) return opts.fgLock(run);
+  return run();
+}
+
 async function dismissFlowOverlays(page) {
-  for (let i = 0; i < 3; i++) {
-    const backdrop = page.locator(".cdk-overlay-backdrop-showing").first();
-    if (!(await backdrop.isVisible().catch(() => false))) break;
+  for (let i = 0; i < 5; i++) {
+    const count = await page.locator(".cdk-overlay-backdrop-showing").count().catch(() => 0);
+    if (count === 0) return true;
+
+    const modalBtn = page
+      .locator(".cdk-overlay-pane button", {
+        hasText: /^(?:I agree|Got it|Continue|Close|Cancel)$/i,
+      })
+      .first();
+    if (await modalBtn.isVisible().catch(() => false)) {
+      await modalBtn.click({ timeout: 1500 }).catch(() => {});
+      await page.waitForTimeout(250);
+      continue;
+    }
+
     await page.keyboard.press("Escape").catch(() => {});
-    await page.waitForTimeout(300);
-    if (await backdrop.isVisible().catch(() => false)) {
-      await backdrop.click({ position: { x: 10, y: 10 }, force: true }).catch(() => {});
+    await page.waitForTimeout(250);
+
+    if ((await page.locator(".cdk-overlay-backdrop-showing").count().catch(() => 0)) > 0) {
+      await page.mouse.click(20, 20).catch(() => {});
+      await page
+        .evaluate(() => {
+          const b = document.querySelector(".cdk-overlay-backdrop-showing");
+          if (b instanceof HTMLElement) b.click();
+        })
+        .catch(() => {});
+      await page.waitForTimeout(300);
+    }
+
+    if (
+      i >= 2 &&
+      (await page.locator(".cdk-overlay-backdrop-showing").count().catch(() => 0)) > 0
+    ) {
+      await page
+        .evaluate(() => {
+          const trigger = document.querySelector(
+            'button.add-menu-trigger-active, button[aria-expanded="true"]'
+          );
+          if (trigger instanceof HTMLElement) trigger.click();
+        })
+        .catch(() => {});
       await page.waitForTimeout(300);
     }
   }
+  return (await page.locator(".cdk-overlay-backdrop-showing").count().catch(() => 0)) === 0;
 }
 
 async function waitForRefsUploadedToLibrary(page, expectedCount) {
@@ -709,6 +772,7 @@ async function attachUploadedRefsToChatbox(page, refFiles, productId) {
       const baseName = path.basename(refFiles[i]);
       const overlayPane = page.locator(".cdk-overlay-pane").first();
       if (!(await overlayPane.isVisible().catch(() => false))) {
+        await dismissFlowOverlays(page);
         const addIngredientsBtn = page
           .getByRole("button", { name: /Add ingredients to the prompt box/i })
           .first();
@@ -718,40 +782,68 @@ async function attachUploadedRefsToChatbox(page, refFiles, productId) {
         }
       }
 
-      const itemButtons = page.locator(".cdk-overlay-pane button").filter({ hasText: /Image$/ });
-      const matchingBtn = page
+      const namedAsset = page
+        .locator(".cdk-overlay-pane button.asset-item")
+        .filter({ hasText: baseName })
+        .first();
+      const namedAny = page
         .locator(".cdk-overlay-pane button")
         .filter({ hasText: baseName })
         .first();
+      const topAsset = page.locator(".cdk-overlay-pane button.asset-item").first();
+
       let targetBtn = null;
-      if (await matchingBtn.isVisible().catch(() => false)) {
-        targetBtn = matchingBtn;
-      } else {
-        const fallbackCount = await itemButtons.count().catch(() => 0);
-        if (i < fallbackCount) {
-          targetBtn = itemButtons.nth(i);
-        }
+      if (await namedAsset.isVisible().catch(() => false)) {
+        targetBtn = namedAsset;
+      } else if (await namedAny.isVisible().catch(() => false)) {
+        targetBtn = namedAny;
+      } else if (await topAsset.isVisible().catch(() => false)) {
+        targetBtn = topAsset;
       }
 
       if (!targetBtn) continue;
 
-      await targetBtn.click().catch(() => {});
-      await page.waitForTimeout(300);
+      await targetBtn.scrollIntoViewIfNeeded().catch(() => {});
+      await targetBtn.click({ timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(250);
 
-      const addToPromptBtn = page
-        .locator(".cdk-overlay-pane button", { hasText: /Add to prompt/i })
-        .first();
-      if (await waitVisible(addToPromptBtn, 1200)) {
-        await addToPromptBtn.click().catch(() => {});
-        await page.waitForTimeout(350);
+      // Step 2: if clicking the item only selected it into the preview pane, click "Add to prompt"
+      attachedCount = await ingredientImgs.count().catch(() => 0);
+      if (attachedCount === beforeAttach && (await overlayPane.isVisible().catch(() => false))) {
+        const addToPromptBtn = page
+          .locator(".cdk-overlay-pane button.detail-add-to-prompt-btn")
+          .or(page.locator(".cdk-overlay-pane button", { hasText: /Add to prompt/i }))
+          .first();
+        if (await waitVisible(addToPromptBtn, 1500)) {
+          const clicked = await addToPromptBtn
+            .click({ timeout: 2000 })
+            .then(() => true)
+            .catch(() => false);
+          if (!clicked) {
+            await addToPromptBtn.click({ force: true, timeout: 1500 }).catch(() => {
+              return page
+                .evaluate(() => {
+                  const b = document.querySelector(".cdk-overlay-pane button.detail-add-to-prompt-btn");
+                  if (b instanceof HTMLElement) b.click();
+                })
+                .catch(() => {});
+            });
+          }
+          const attachDeadline = Date.now() + 1500;
+          while (Date.now() < attachDeadline) {
+            attachedCount = await ingredientImgs.count().catch(() => 0);
+            if (attachedCount > beforeAttach) break;
+            await page.waitForTimeout(150);
+          }
+        }
       }
 
       attachedCount = await ingredientImgs.count().catch(() => 0);
       if (attachedCount === beforeAttach) {
         stalledAttempts += 1;
-        if (stalledAttempts >= 2) {
+        if (stalledAttempts >= 3) {
           console.log(
-            `[flow-runner] [${productId}] Stopping ingredient attach after 2 stalled clicks (${attachedCount}/${refFiles.length} attached).`
+            `[flow-runner] [${productId}] Stopping ingredient attach after 3 stalled clicks (${attachedCount}/${refFiles.length} attached).`
           );
           break;
         }
@@ -912,11 +1004,7 @@ async function discoverGeneratedTiles(page, state) {
 
 async function fillAndSubmitPrompt(page, text, state) {
   // Ensure no CDK overlay backdrop intercepts clicks on the prompt box
-  const backdrop = page.locator(".cdk-overlay-backdrop-showing").first();
-  if (await backdrop.isVisible().catch(() => false)) {
-    await page.keyboard.press("Escape").catch(() => {});
-    await page.waitForTimeout(300);
-  }
+  await dismissFlowOverlays(page);
   const promptInput = locatePromptInput(page);
   await promptInput.click({ timeout: 10000 });
   await page.waitForTimeout(150);
@@ -1217,11 +1305,13 @@ async function waitForImagesWithCancel(page, state, targetTotalCount, maxWaitMs,
           state.autoConfirmed = true;
           console.log("[flow-runner] Flow asked a clarifying question — auto-confirming generation...");
           try {
-            await fillAndSubmitPrompt(
-              page,
-              `Use all uploaded images together (Uploaded Image 1 is the primary reference photo). Do not ask any questions — immediately generate all ${neededNew} standalone full-frame Etsy listing images now.`,
-              state
-            );
+            await withForeground(opts, page, async () => {
+              await fillAndSubmitPrompt(
+                page,
+                `Use all uploaded images together (Uploaded Image 1 is the primary reference photo). Do not ask any questions — immediately generate all ${neededNew} standalone full-frame Etsy listing images now.`,
+                state
+              );
+            });
           } catch (err) {
             console.warn(
               `[flow-runner] Auto-confirm failed: ${err instanceof Error ? err.message : String(err)}`
@@ -1327,29 +1417,36 @@ async function runProductInTab(context, existingPage, productId, opts) {
 
     // Parallel warmup: create Flow project & apply defaults BEFORE Phase A finishes
     if (opts.waitForPrompts && !harvestProjectUrl && taskId) {
-      if (!page.url().includes("flow.google.com")) {
-        await page.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
-        const auth = await checkAuthenticatedFast(page, AUTH_CHECK_TIMEOUT_MS);
-        if (!auth.ok) {
-          return makeEmptyResult(
-            productId,
-            taskId,
-            "auth_required",
-            auth.reason,
-            Math.round((Date.now() - startedAt) / 1000)
-          );
+      const warmRes = await withForeground(opts, page, async () => {
+        if (!page.url().includes("flow.google.com")) {
+          await page.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
+          const auth = await checkAuthenticatedFast(page, AUTH_CHECK_TIMEOUT_MS);
+          if (!auth.ok) {
+            return { authError: auth.reason };
+          }
         }
+        const projectsTab = page.getByRole("tab", { name: /Projects/i }).first();
+        if (await projectsTab.isVisible({ timeout: 5000 }).catch(() => false)) {
+          await projectsTab.click();
+          await page.waitForTimeout(500);
+        }
+        const newProjBtn = page.getByRole("button", { name: /New project/i }).first();
+        await newProjBtn.click({ timeout: 15000 });
+        await page.waitForURL(/\/project\//, { timeout: 20000 });
+        const url = page.url();
+        await configureImageDefaults(page, opts);
+        return { projectUrl: url };
+      });
+      if (warmRes.authError) {
+        return makeEmptyResult(
+          productId,
+          taskId,
+          "auth_required",
+          warmRes.authError,
+          Math.round((Date.now() - startedAt) / 1000)
+        );
       }
-      const projectsTab = page.getByRole("tab", { name: /Projects/i }).first();
-      if (await projectsTab.isVisible({ timeout: 5000 }).catch(() => false)) {
-        await projectsTab.click();
-        await page.waitForTimeout(500);
-      }
-      const newProjBtn = page.getByRole("button", { name: /New project/i }).first();
-      await newProjBtn.click({ timeout: 15000 });
-      await page.waitForURL(/\/project\//, { timeout: 20000 });
-      projectUrl = page.url();
-      await configureImageDefaults(page, opts);
+      projectUrl = warmRes.projectUrl;
       console.log(`[flow-runner] [${productId}] Project pre-warmed (waiting for prompts): ${projectUrl}`);
 
       const waitPrompts = await waitForTaskPromptsReady(opts.server, taskId);
@@ -1439,75 +1536,89 @@ async function runProductInTab(context, existingPage, productId, opts) {
       await extractGeneratedTiles(context, page, state, bundle, expectedCount);
     } else {
       if (!preWarmed) {
-        if (!page.url().includes("flow.google.com")) {
-          await page.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
-          const auth = await checkAuthenticatedFast(page, AUTH_CHECK_TIMEOUT_MS);
-          if (!auth.ok) {
-            return {
-              ...makeEmptyResult(
-                productId,
-                taskId,
-                "auth_required",
-                auth.reason,
-                Math.round((Date.now() - startedAt) / 1000)
-              ),
-              expectedCount,
-            };
+        const initRes = await withForeground(opts, page, async () => {
+          if (!page.url().includes("flow.google.com")) {
+            await page.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
+            const auth = await checkAuthenticatedFast(page, AUTH_CHECK_TIMEOUT_MS);
+            if (!auth.ok) {
+              return { authError: auth.reason };
+            }
+          }
+
+          // 1. Go to Projects -> + New project
+          const projectsTab = page.getByRole("tab", { name: /Projects/i }).first();
+          if (await projectsTab.isVisible({ timeout: 5000 }).catch(() => false)) {
+            await projectsTab.click();
+            await page.waitForTimeout(500);
+          }
+          const newProjBtn = page.getByRole("button", { name: /New project/i }).first();
+          try {
+            await newProjBtn.click({ timeout: 15000 });
+            await page.waitForURL(/\/project\//, { timeout: 20000 });
+          } catch (err) {
+            return { uiDrift: `Could not create Flow project (UI changed?): ${err instanceof Error ? err.message : String(err)}` };
+          }
+          const url = page.url();
+          console.log(`[flow-runner] [${productId}] Created project: ${url}`);
+
+          // 2. Apply Image defaults
+          await configureImageDefaults(page, opts);
+          console.log(
+            `[flow-runner] [${productId}] Defaults: ${opts.model} · ${opts.ratio} · x${opts.outputs} · ${opts.resolution} · ${opts.thinking}`
+          );
+          return { projectUrl: url };
+        });
+
+        if (initRes.authError) {
+          return {
+            ...makeEmptyResult(
+              productId,
+              taskId,
+              "auth_required",
+              initRes.authError,
+              Math.round((Date.now() - startedAt) / 1000)
+            ),
+            expectedCount,
+          };
+        }
+        if (initRes.uiDrift) {
+          return {
+            ...makeEmptyResult(
+              productId,
+              taskId,
+              "ui_drift",
+              initRes.uiDrift,
+              Math.round((Date.now() - startedAt) / 1000)
+            ),
+            expectedCount,
+          };
+        }
+        projectUrl = initRes.projectUrl;
+      }
+
+      // 3 & 4. Atomic foreground turn: upload refs, attach 8/8 ingredients, dismiss overlays & submit prompt
+      const submitTurnErr = await withForeground(opts, page, async () => {
+        if (bundle.refFiles.length > 0) {
+          try {
+            await uploadAndAttachReferenceImages(page, bundle.refFiles, productId);
+          } catch (err) {
+            return `Could not upload reference images (UI changed?): ${err instanceof Error ? err.message : String(err)}`;
           }
         }
 
-        // 1. Go to Projects -> + New project
-        const projectsTab = page.getByRole("tab", { name: /Projects/i }).first();
-        if (await projectsTab.isVisible({ timeout: 5000 }).catch(() => false)) {
-          await projectsTab.click();
-          await page.waitForTimeout(500);
+        if (await isTaskCancelled(opts.server, taskId)) {
+          return "__CANCELLED__";
         }
-        const newProjBtn = page.getByRole("button", { name: /New project/i }).first();
+
         try {
-          await newProjBtn.click({ timeout: 15000 });
-          await page.waitForURL(/\/project\//, { timeout: 20000 });
-          projectUrl = page.url();
+          await fillAndSubmitPrompt(page, bundle.allInOnePrompt, state);
         } catch (err) {
-          return {
-            ...makeEmptyResult(
-              productId,
-              taskId,
-              "ui_drift",
-              `Could not create Flow project (UI changed?): ${err instanceof Error ? err.message : String(err)}`,
-              Math.round((Date.now() - startedAt) / 1000)
-            ),
-            expectedCount,
-          };
+          return `Could not submit prompt (UI changed?): ${err instanceof Error ? err.message : String(err)}`;
         }
-        console.log(`[flow-runner] [${productId}] Created project: ${projectUrl}`);
+        return null;
+      });
 
-        // 2. Apply Image defaults
-        await configureImageDefaults(page, opts);
-        console.log(
-          `[flow-runner] [${productId}] Defaults: ${opts.model} · ${opts.ratio} · x${opts.outputs} · ${opts.resolution} · ${opts.thinking}`
-        );
-      }
-
-      // 3. Upload ALL reference images, wait until uploaded, then attach them to the chatbox
-      if (bundle.refFiles.length > 0) {
-        try {
-          await uploadAndAttachReferenceImages(page, bundle.refFiles, productId);
-        } catch (err) {
-          return {
-            ...makeEmptyResult(
-              productId,
-              taskId,
-              "ui_drift",
-              `Could not upload reference images (UI changed?): ${err instanceof Error ? err.message : String(err)}`,
-              Math.round((Date.now() - startedAt) / 1000)
-            ),
-            projectUrl,
-            expectedCount,
-          };
-        }
-      }
-
-      if (await isTaskCancelled(opts.server, taskId)) {
+      if (submitTurnErr === "__CANCELLED__") {
         return {
           ...makeEmptyResult(productId, taskId, "cancelled", "Cancelled before prompt submission."),
           projectUrl,
@@ -1515,17 +1626,13 @@ async function runProductInTab(context, existingPage, productId, opts) {
           durationSec: Math.round((Date.now() - startedAt) / 1000),
         };
       }
-
-      // 4. Submit clean 00-all-in-one-prompt.txt directly
-      try {
-        await fillAndSubmitPrompt(page, bundle.allInOnePrompt, state);
-      } catch (err) {
+      if (submitTurnErr) {
         return {
           ...makeEmptyResult(
             productId,
             taskId,
             "ui_drift",
-            `Could not submit prompt (UI changed?): ${err instanceof Error ? err.message : String(err)}`,
+            submitTurnErr,
             Math.round((Date.now() - startedAt) / 1000)
           ),
           projectUrl,
@@ -1566,7 +1673,9 @@ async function runProductInTab(context, existingPage, productId, opts) {
             `[flow-runner] [${productId}] Auto top-up: requesting ${missingPrompts.length} missing slot(s): ${missingPrompts.map((p) => p.label).join(", ")}`
           );
           try {
-            await fillAndSubmitPrompt(page, buildTopUpPrompt(missingPrompts), state);
+            await withForeground(opts, page, async () => {
+              await fillAndSubmitPrompt(page, buildTopUpPrompt(missingPrompts), state);
+            });
 
             const wait2 = await waitForImagesWithCancel(
               page,
@@ -1813,7 +1922,7 @@ async function main() {
     headless: false,
     ignoreDefaultArgs: ["--enable-automation", "--no-sandbox"],
     args: ["--no-first-run", "--no-default-browser-check"],
-    viewport: { width: 1440, height: 900 },
+    viewport: { width: 1680, height: 960 },
     acceptDownloads: true,
   });
 
@@ -1842,6 +1951,7 @@ async function main() {
     }
 
     // Pooled multi-tab execution inside the single persistent context
+    opts.fgLock = createAsyncMutex();
     const queue = [...opts.products];
     const resultsByProduct = new Map();
     const workerCount = Math.min(opts.concurrency, queue.length);
