@@ -27,12 +27,13 @@ import {
 } from "@open-etsy-studio/core/browser";
 import { studioApi } from "../lib/api";
 import { buildAgentCopyPrompt } from "../lib/prompts";
-import type {
-  AgentTaskKind,
-  ProductCounts,
-  ProductFilterStatus,
-  ProductListItem,
-  ShopRecord,
+import {
+  DEFAULT_GOOGLE_FLOW_CONFIG,
+  type AgentTaskKind,
+  type ProductCounts,
+  type ProductFilterStatus,
+  type ProductListItem,
+  type ShopRecord,
 } from "../lib/types";
 import { triggerBlobDownload } from "../lib/upload";
 import { BatchSceneUploadModal } from "../components/BatchSceneUploadModal";
@@ -75,6 +76,12 @@ const GENERATE_MODES: Array<{
     label: "$0 Copy + Scenes",
     shortLabel: "Copy + I2I ($0)",
     hint: "Draft SEO copy + generate clean scenes",
+  },
+  {
+    kind: "scene.flow",
+    label: "Copy + Google Flow (/browser)",
+    shortLabel: "Copy + Flow",
+    hint: "Draft SEO copy + upload all refs & 1 prompt to Flow (Nano Banana 3 · 1:1 · x2 · 1k · Medium)",
   },
   {
     kind: "scene.prompts",
@@ -121,7 +128,7 @@ export function CatalogPage({
   const [copyModalOpen, setCopyModalOpen] = useState(false);
   const [copyPending, setCopyPending] = useState(false);
   const [confirmState, setConfirmState] = useState<{
-    mode: "reset" | "delete-forever";
+    mode: "trash" | "reset" | "delete-forever";
     productIds: string[];
   } | null>(null);
   const [confirmPending, setConfirmPending] = useState(false);
@@ -391,6 +398,10 @@ export function CatalogPage({
         shopId: activeShop.id,
         productIds: smartTargetIds,
         kind: queueKind,
+        payload:
+          queueKind === "scene.flow"
+            ? { engine: "google_flow", flowConfig: DEFAULT_GOOGLE_FLOW_CONFIG }
+            : undefined,
       });
       onToast({
         tone: "ok",
@@ -480,7 +491,13 @@ export function CatalogPage({
     if (!confirmState || !activeShop) return;
     setConfirmPending(true);
     try {
-      if (confirmState.mode === "reset") {
+      if (confirmState.mode === "trash") {
+        await studioApi.bulkSetTrashed(confirmState.productIds, true);
+        onToast({
+          tone: "ok",
+          title: `Moved ${confirmState.productIds.length} to Trash`,
+        });
+      } else if (confirmState.mode === "reset") {
         await studioApi.resetBuilt(
           activeShop.id,
           confirmState.productIds.length > 0 ? confirmState.productIds : undefined,
@@ -752,7 +769,7 @@ export function CatalogPage({
               onSaveCustomPrice={handleSaveCustomPrice}
               onSaveCost={handleSaveCost}
               onViewDetails={(p) => setDetailsProductId(p.id)}
-              onTrash={(p) => void handleTrashBulk([p.id], true)}
+              onTrash={(p) => setConfirmState({ mode: "trash", productIds: [p.id] })}
               onRestore={(p) => void handleTrashBulk([p.id], false)}
               onDeleteForever={(p) => setConfirmState({ mode: "delete-forever", productIds: [p.id] })}
             />
@@ -835,7 +852,7 @@ export function CatalogPage({
               </button>
               <button
                 type="button"
-                onClick={() => void handleTrashBulk(selectedIds, true)}
+                onClick={() => setConfirmState({ mode: "trash", productIds: selectedIds })}
                 className="btn min-h-[34px] border-danger-fg bg-danger-bg px-2.5 text-xs text-danger-fg"
               >
                 <Trash2 size={13} aria-hidden="true" />
@@ -953,16 +970,26 @@ export function CatalogPage({
       <ConfirmDialog
         open={confirmState !== null}
         title={
-          confirmState?.mode === "reset"
-            ? "Reset built drafts & scenes?"
-            : "Delete products forever?"
+          confirmState?.mode === "trash"
+            ? `Move ${confirmState.productIds.length} product${confirmState.productIds.length === 1 ? "" : "s"} to Trash?`
+            : confirmState?.mode === "reset"
+              ? "Reset built drafts & scenes?"
+              : "Delete products forever?"
         }
         description={
-          confirmState?.mode === "reset"
-            ? "Drafts, generated scenes, prompt packs, and queued tasks will be cleared for this shop. Raw supplier photos stay safe."
-            : `This permanently removes ${confirmState?.productIds.length ?? 0} product(s) and all local images from disk.`
+          confirmState?.mode === "trash"
+            ? "You can restore trashed products anytime from the Trash tab before permanently deleting them."
+            : confirmState?.mode === "reset"
+              ? "Drafts, generated scenes, prompt packs, and queued tasks will be cleared for this shop. Raw supplier photos stay safe."
+              : `This permanently removes ${confirmState?.productIds.length ?? 0} product(s) and all local images from disk.`
         }
-        confirmLabel={confirmState?.mode === "reset" ? "Reset Built" : "Delete forever"}
+        confirmLabel={
+          confirmState?.mode === "trash"
+            ? "Move to Trash"
+            : confirmState?.mode === "reset"
+              ? "Reset Built"
+              : "Delete forever"
+        }
         tone="danger"
         pending={confirmPending}
         onConfirm={() => void handleConfirmAction()}

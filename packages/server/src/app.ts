@@ -18,6 +18,7 @@ import {
   bulkSetListed,
   bulkSetTrashed,
   cancelAllQueuedTasks,
+  updateTask,
   claimNextTask,
   cleanFileName,
   clearTaskHistory,
@@ -2477,6 +2478,22 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       payload: { deleted },
     });
     return c.json({ ok: true, deleted });
+  });
+
+  app.post("/api/tasks/:taskId/cancel", (c) => {
+    const taskId = c.req.param("taskId");
+    const task = updateTask(db, taskId, {
+      status: "cancelled",
+      progressMessage: "Cancelled by user.",
+    });
+    sseBus.broadcast({
+      type: "task.updated",
+      shopId: task.shop_id,
+      productId: task.product_id,
+      taskId: task.id,
+      payload: { status: task.status },
+    });
+    return c.json({ task });
   });
 
   app.post("/api/tasks/:taskId/retry", (c) => {

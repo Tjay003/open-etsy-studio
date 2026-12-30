@@ -9,6 +9,7 @@ export type TaskKind =
   | "copywriting.create"
   | "copywriting.tweak"
   | "scene.generate"
+  | "scene.flow"
   | "scene.prompts"
   | string;
 export type TaskStatus =

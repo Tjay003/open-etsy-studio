@@ -103,11 +103,15 @@ export function AppShell({
         </button>
 
         <div
-          className={`flex items-center border-b border-hair px-3 py-3.5 ${
-            collapsed ? "justify-center" : "justify-between gap-2"
+          className={`flex items-center border-b border-hair py-4 ${
+            collapsed ? "justify-center px-2" : "justify-between gap-2 pl-3 pr-5"
           }`}
         >
-          {collapsed ? <BrandMark className="mx-auto h-8 w-8" priority /> : <BrandLogo className="h-7" priority />}
+          {collapsed ? (
+            <BrandMark className="mx-auto h-9 w-9" priority />
+          ) : (
+            <BrandLogo className="h-9" priority />
+          )}
         </div>
 
         {!collapsed && status.shops.length > 0 && (

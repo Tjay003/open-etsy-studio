@@ -416,6 +416,13 @@ export const studioApi = {
       "Could not queue tasks for agent",
     ),
 
+  cancelTask: (taskId: string) =>
+    apiRequest<{ task: AgentTaskRecord }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/cancel`,
+      jsonInit("POST", {}),
+      "Could not cancel task",
+    ),
+
   retryTask: (taskId: string) =>
     apiRequest<{ task: AgentTaskRecord }>(
       `/api/tasks/${encodeURIComponent(taskId)}/retry`,

@@ -208,10 +208,27 @@ export type AgentTaskKind =
   | "copywriting.create"
   | "copywriting.tweak"
   | "scene.generate"
+  | "scene.flow"
   | "scene.prompts"
   | "listing.audit"
   | "listing.full"
   | string;
+
+export interface GoogleFlowConfig {
+  model: string;
+  aspectRatio: string;
+  outputs: number;
+  resolution: string;
+  thinkingLevel: string;
+}
+
+export const DEFAULT_GOOGLE_FLOW_CONFIG: GoogleFlowConfig = {
+  model: "Nano Banana 3",
+  aspectRatio: "1:1",
+  outputs: 2,
+  resolution: "1k",
+  thinkingLevel: "Medium",
+};
 
 export type AgentTaskStatus =
   | "queued"

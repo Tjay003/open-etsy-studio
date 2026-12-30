@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Clock, Loader2, RotateCcw, Trash2, X, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, GitBranch, Loader2, RotateCcw, Trash2, X, XCircle } from "lucide-react";
 import { studioApi } from "../lib/api";
 import type { AgentTaskRecord } from "../lib/types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { TaskFlowInspector } from "./TaskFlowInspector";
 
 export interface AgentQueueDrawerProps {
   open: boolean;
@@ -18,6 +19,7 @@ const KIND_LABELS: Record<string, string> = {
   "copywriting.create": "Write Etsy Copy",
   "copywriting.tweak": "Revise Copy",
   "scene.generate": "Generate Scenes",
+  "scene.flow": "Copy + Google Flow (/browser)",
   "scene.prompts": "Write I2I Prompts",
   "listing.audit": "SEO Audit",
   "listing.full": "Copy + Scenes",
@@ -55,6 +57,23 @@ export function AgentQueueDrawer({
   const [pendingAction, setPendingAction] = useState<"cancel" | "clear" | null>(null);
   const [confirmMode, setConfirmMode] = useState<"cancel" | "clear" | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
+
+  const handleCancelTask = async (taskId: string) => {
+    setCancellingId(taskId);
+    setError(null);
+    try {
+      await studioApi.cancelTask(taskId);
+      const next = await studioApi.listTasks({ shopId });
+      setTasks(next);
+      onTasksChanged?.();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not cancel task");
+    } finally {
+      setCancellingId(null);
+    }
+  };
 
   const handleRetryTask = async (taskId: string) => {
     setRetryingId(taskId);
@@ -93,15 +112,19 @@ export function AgentQueueDrawer({
   }, [open, shopId, refreshToken]);
 
   useEffect(() => {
-    if (!open || confirmMode !== null) return;
+    if (!open || confirmMode !== null || inspectedTaskId !== null) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, confirmMode, onClose]);
+  }, [open, confirmMode, inspectedTaskId, onClose]);
 
   if (!open) return null;
+
+  const inspectedTask = inspectedTaskId
+    ? tasks.find((t) => t.id === inspectedTaskId) ?? null
+    : null;
 
   const queuedCount = tasks.filter((t) => t.status === "queued").length;
   const finishedCount = tasks.filter((t) =>
@@ -247,6 +270,25 @@ export function AgentQueueDrawer({
                     <div className="flex items-center justify-between font-mono text-[10px] text-muted">
                       <span>{task.product_id ? `ID: ${task.product_id.slice(0, 8)}` : "Shop task"}</span>
                       <span className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setInspectedTaskId(task.id)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-line bg-bg-2 px-1.5 py-0.5 font-sans text-[10px] font-bold text-ink hover:bg-accent-soft"
+                        >
+                          <GitBranch size={10} aria-hidden="true" />
+                          <span>Inspect flow</span>
+                        </button>
+                        {(task.status === "queued" || task.status === "processing") && (
+                          <button
+                            type="button"
+                            disabled={cancellingId === task.id}
+                            onClick={() => void handleCancelTask(task.id)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded border border-danger-fg bg-danger-bg px-1.5 py-0.5 font-sans text-[10px] font-bold text-danger-fg hover:opacity-90 disabled:opacity-60"
+                          >
+                            <XCircle size={10} aria-hidden="true" />
+                            <span>{cancellingId === task.id ? "Cancelling…" : "Cancel"}</span>
+                          </button>
+                        )}
                         {(task.status === "failed" || task.status === "cancelled") && (
                           <button
                             type="button"
@@ -274,6 +316,12 @@ export function AgentQueueDrawer({
           </div>
         </aside>
       </div>
+
+      <TaskFlowInspector
+        task={inspectedTask}
+        kindLabel={inspectedTask ? (KIND_LABELS[inspectedTask.kind] ?? inspectedTask.kind) : ""}
+        onClose={() => setInspectedTaskId(null)}
+      />
 
       <ConfirmDialog
         open={confirmMode !== null}

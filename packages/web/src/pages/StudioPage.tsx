@@ -54,6 +54,7 @@ import type {
   StudioEventPayload,
 } from "../lib/types";
 import {
+  DEFAULT_GOOGLE_FLOW_CONFIG,
   parsePromptPackSlots,
   parseSizingIds,
   parseTags,
@@ -528,7 +529,7 @@ export function StudioPage({
   };
 
   const handleQueueTask = async (
-    kind: "copywriting.create" | "copywriting.tweak" | "scene.generate" | "scene.prompts",
+    kind: "copywriting.create" | "copywriting.tweak" | "scene.generate" | "scene.flow" | "scene.prompts",
     payload?: Record<string, unknown>,
   ) => {
     if (!product || !activeShop) return;
@@ -1498,6 +1499,22 @@ export function StudioPage({
                   >
                     <Sparkles size={12} aria-hidden="true" />
                     <span>{agentListening ? "Generate Scenes" : "Queue Scenes"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Draft SEO copy + auto-open Google Flow via /browser (all refs + 1 prompt · Nano Banana 3 · 1:1 · x2 · 1k · Medium)"
+                    onClick={() =>
+                      void handleQueueTask("scene.flow", {
+                        engine: "google_flow",
+                        includeCopywriting: true,
+                        useAllInOnePrompt: true,
+                        flowConfig: DEFAULT_GOOGLE_FLOW_CONFIG,
+                      })
+                    }
+                    className="btn-secondary min-h-[30px] px-2.5 text-[11px]"
+                  >
+                    <Sparkles size={12} aria-hidden="true" />
+                    <span>Copy + Flow</span>
                   </button>
                   <button
                     type="button"
