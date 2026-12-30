@@ -263,10 +263,24 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
     return () => window.removeEventListener("keydown", onKey);
   }, [task, onClose]);
 
+  const resultObj = useMemo(
+    () => (task ? safeJsonParse(task.result_json) : null),
+    [task],
+  );
+
+  const projectUrl = useMemo(() => {
+    for (let i = stageLog.length - 1; i >= 0; i--) {
+      const url = stageLog[i]?.metrics?.projectUrl;
+      if (typeof url === "string" && url.trim()) return url.trim();
+    }
+    return typeof resultObj?.projectUrl === "string" && resultObj.projectUrl.trim()
+      ? resultObj.projectUrl.trim()
+      : null;
+  }, [stageLog, resultObj]);
+
   if (!task) return null;
 
   const pct = Math.max(0, Math.min(100, Math.round(task.progress_percent ?? 0)));
-  const resultObj = safeJsonParse(task.result_json);
   const combinedText = `${task.progress_message ?? ""} ${task.error_message ?? ""} ${task.result_json ?? ""}`.toLowerCase();
   const hasFallback =
     combinedText.includes("429") ||
@@ -278,16 +292,6 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
   const isCopyOnly = task.kind.startsWith("copywriting") || task.kind === "listing.audit";
   const isFlowTask = task.kind === "scene.flow";
   const isSceneOnly = task.kind.startsWith("scene.");
-
-  const projectUrl = useMemo(() => {
-    for (let i = stageLog.length - 1; i >= 0; i--) {
-      const url = stageLog[i]?.metrics?.projectUrl;
-      if (typeof url === "string" && url.trim()) return url.trim();
-    }
-    return typeof resultObj?.projectUrl === "string" && resultObj.projectUrl.trim()
-      ? resultObj.projectUrl.trim()
-      : null;
-  }, [stageLog, resultObj]);
 
   const nodeState = (node: FlowNodeDef, idx: number): NodeVisualState => {
     if (isCopyOnly && (node.key === "scene" || node.key === "scrub")) return "pending";
