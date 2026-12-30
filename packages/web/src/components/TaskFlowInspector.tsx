@@ -154,10 +154,14 @@ function safeJsonParse(raw: string | null | undefined): Record<string, unknown> 
   }
 }
 
-function formatDuration(startedAt: string | null, completedAt: string | null): string {
+function formatDuration(
+  startedAt: string | null,
+  completedAt: string | null,
+  nowMs = Date.now(),
+): string {
   if (!startedAt) return "—";
   const start = Date.parse(startedAt);
-  const end = completedAt ? Date.parse(completedAt) : Date.now();
+  const end = completedAt ? Date.parse(completedAt) : nowMs;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "—";
   const secs = Math.round((end - start) / 1000);
   if (secs < 60) return `${secs}s`;
@@ -176,17 +180,33 @@ function safeParseStageLog(raw: string | null | undefined): TaskStageEvent[] {
 }
 
 function mapStageToNodeKey(stage: string): string {
-  const s = stage.toLowerCase();
+  const s = stage.toLowerCase().trim();
   if (s === "claim") return "claim";
-  if (s === "sheet") return "sheet";
-  if (s === "vision") return "vision";
-  if (s === "draft") return "draft";
-  if (s === "seo") return "seo";
-  if (s === "scene" || s === "flow-launch" || s === "flow-capture" || s === "flow-topup") {
+  if (s === "sheet" || s === "contact-sheet" || s === "contact_sheet" || s === "evidence") {
+    return "sheet";
+  }
+  if (s === "vision" || s === "inspect") return "vision";
+  if (s === "draft" || s === "copy" || s === "copywriting") return "draft";
+  if (s === "seo" || s === "score" || s === "polish") return "seo";
+  if (
+    s === "scene" ||
+    s === "prompts" ||
+    s === "prompt" ||
+    s.startsWith("flow") ||
+    s.startsWith("scene")
+  ) {
     return "scene";
   }
-  if (s === "scrub") return "scrub";
-  if (s === "done" || s === "cancelled" || s === "watchdog") return "done";
+  if (s === "scrub" || s === "import") return "scrub";
+  if (
+    s === "done" ||
+    s === "completed" ||
+    s === "cancelled" ||
+    s === "watchdog" ||
+    s === "error"
+  ) {
+    return "done";
+  }
   return s;
 }
 
@@ -205,23 +225,46 @@ function stageBadgeClass(status: TaskStageEvent["status"]): string {
   }
 }
 
-function getActiveNodeIndex(task: AgentTaskRecord, stageLog: TaskStageEvent[]): number {
-  if (stageLog.length > 0) {
-    const lastKey = mapStageToNodeKey(stageLog[stageLog.length - 1].stage);
-    const foundIdx = FULL_NODES.findIndex((n) => n.key === lastKey);
-    if (foundIdx >= 0) return foundIdx;
-  }
+function getActiveNodeIndex(
+  task: AgentTaskRecord,
+  stageLog: TaskStageEvent[],
+  isCopyOnly: boolean,
+): number {
   const pct = Math.max(0, Math.min(100, Math.round(task.progress_percent ?? 0)));
   if (task.status === "completed") return FULL_NODES.length - 1;
   if (task.status === "queued") return 0;
+
+  let pctIdx = 0;
   for (let i = FULL_NODES.length - 1; i >= 0; i--) {
-    if (pct >= FULL_NODES[i].minPct) return i;
+    if (pct >= FULL_NODES[i].minPct) {
+      pctIdx = i;
+      break;
+    }
   }
-  return 0;
+
+  if (stageLog.length > 0) {
+    const last = stageLog[stageLog.length - 1];
+    const lastKey = mapStageToNodeKey(last.stage);
+    const eventIdx = FULL_NODES.findIndex((n) => n.key === lastKey);
+    if (task.status === "processing" && last.status === "done") {
+      if ((lastKey === "draft" || lastKey === "seo") && !isCopyOnly) {
+        return Math.max(5, pctIdx);
+      }
+      if (eventIdx >= 0) {
+        return Math.max(Math.min(FULL_NODES.length - 1, eventIdx + 1), pctIdx);
+      }
+    }
+    if (eventIdx >= 0) {
+      return Math.max(eventIdx, pctIdx);
+    }
+  }
+
+  return pctIdx;
 }
 
 export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspectorProps) {
   const [selectedKey, setSelectedKey] = useState<string>("claim");
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const stageLog = useMemo(
     () =>
@@ -231,6 +274,15 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
           : safeParseStageLog(task.stage_log_json)
         : [],
     [task],
+  );
+
+  const payloadObj = useMemo(
+    () => (task ? safeJsonParse(task.payload_json) : null),
+    [task],
+  );
+
+  const isCopyOnlyTask = Boolean(
+    task && (task.kind.startsWith("copywriting") || task.kind === "listing.audit"),
   );
 
   const eventsByNode = useMemo(() => {
@@ -245,9 +297,18 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
   }, [stageLog]);
 
   const activeIdx = useMemo(
-    () => (task ? getActiveNodeIndex(task, stageLog) : 0),
-    [task, stageLog],
+    () => (task ? getActiveNodeIndex(task, stageLog, isCopyOnlyTask) : 0),
+    [task, stageLog, isCopyOnlyTask],
   );
+
+  useEffect(() => {
+    if (!task || task.status !== "processing") return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [task]);
 
   useEffect(() => {
     if (!task) return;
@@ -292,37 +353,35 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
   const isCopyOnly = task.kind.startsWith("copywriting") || task.kind === "listing.audit";
   const isFlowTask = task.kind === "scene.flow";
   const isSceneOnly = task.kind.startsWith("scene.");
+  const includesCopy =
+    !isSceneOnly ||
+    payloadObj?.includeCopywriting === true ||
+    stageLog.some((e) => {
+      const k = mapStageToNodeKey(e.stage);
+      return k === "draft" || k === "seo";
+    });
 
   const nodeState = (node: FlowNodeDef, idx: number): NodeVisualState => {
     if (isCopyOnly && (node.key === "scene" || node.key === "scrub")) return "pending";
-    if (isSceneOnly && (node.key === "draft" || node.key === "seo")) return "pending";
+    if (isSceneOnly && !includesCopy && (node.key === "draft" || node.key === "seo")) {
+      return "pending";
+    }
 
-    if (stageLog.length > 0) {
-      const evs = eventsByNode.get(node.key);
-      if (evs && evs.length > 0) {
-        const last = evs[evs.length - 1];
-        if (last.status === "failed") return "failed";
-        if (last.status === "warn") return "warn";
-        if (last.status === "done") {
-          if (node.key === "scene" && hasFallback) return "warn";
-          return "done";
-        }
-        if (last.status === "started") {
-          return task.status === "completed" ? "done" : "active";
-        }
-        // "info"
-        const hasDone = evs.some((e) => e.status === "done");
-        const hasWarn = evs.some((e) => e.status === "warn");
-        if (hasWarn) return "warn";
-        if (hasDone) return "done";
-        return task.status === "processing" ? "active" : task.status === "completed" ? "done" : "pending";
-      }
-      if (task.status === "completed") {
+    const evs = eventsByNode.get(node.key);
+    if (evs && evs.length > 0) {
+      const last = evs[evs.length - 1];
+      if (last.status === "failed") return "failed";
+      if (last.status === "warn") return "warn";
+      if (last.status === "done") {
         if (node.key === "scene" && hasFallback) return "warn";
         return "done";
       }
-      if (task.status === "failed" && idx === activeIdx) return "failed";
-      return "pending";
+      if (last.status === "started" || last.status === "info") {
+        if (task.status === "completed" || (task.status === "processing" && idx < activeIdx)) {
+          return node.key === "scene" && hasFallback ? "warn" : "done";
+        }
+        return task.status === "processing" ? "active" : "pending";
+      }
     }
 
     if (task.status === "completed") {
@@ -339,7 +398,7 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
       return idx < activeIdx ? "done" : "pending";
     }
     // processing
-    if (pct >= node.donePct) {
+    if (idx < activeIdx || pct >= node.donePct) {
       if (node.key === "scene" && hasFallback) return "warn";
       return "done";
     }
@@ -452,7 +511,7 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
             )}
           </p>
           <div className="flex items-center gap-3 font-mono text-[10.5px] text-muted">
-            <span>Duration: {formatDuration(task.started_at, task.completed_at)}</span>
+            <span>Duration: {formatDuration(task.started_at, task.completed_at, nowMs)}</span>
             <span className="font-bold text-ink">{pct}%</span>
           </div>
         </div>

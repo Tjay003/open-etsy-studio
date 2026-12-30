@@ -604,7 +604,7 @@ async function configureImageDefaults(page, opts) {
     await backBtn.click().catch(() => {});
     await page.waitForTimeout(350);
   }
-  await page.keyboard.press("Escape").catch(() => {});
+  await dismissFlowOverlays(page);
   await page.waitForTimeout(250);
   await waitVisible(locatePromptInput(page), 5000);
 }
@@ -617,6 +617,7 @@ async function waitVisible(locator, timeout = 5000) {
 }
 
 async function openUploadTrigger(page) {
+  await dismissFlowOverlays(page);
   const addIngredientsBtn = page
     .getByRole("button", { name: /Add ingredients to the prompt box/i })
     .first();
@@ -697,9 +698,11 @@ async function attachUploadedRefsToChatbox(page, refFiles, productId) {
   let attachedCount = await ingredientImgs.count().catch(() => 0);
 
   if (attachedCount < refFiles.length) {
+    let stalledAttempts = 0;
     for (let i = 0; i < refFiles.length; i++) {
       attachedCount = await ingredientImgs.count().catch(() => 0);
       if (attachedCount >= refFiles.length) break;
+      const beforeAttach = attachedCount;
 
       const baseName = path.basename(refFiles[i]);
       const overlayPane = page.locator(".cdk-overlay-pane").first();
@@ -739,6 +742,19 @@ async function attachUploadedRefsToChatbox(page, refFiles, productId) {
       if (await waitVisible(addToPromptBtn, 1200)) {
         await addToPromptBtn.click().catch(() => {});
         await page.waitForTimeout(350);
+      }
+
+      attachedCount = await ingredientImgs.count().catch(() => 0);
+      if (attachedCount === beforeAttach) {
+        stalledAttempts += 1;
+        if (stalledAttempts >= 2) {
+          console.log(
+            `[flow-runner] [${productId}] Stopping ingredient attach after 2 stalled clicks (${attachedCount}/${refFiles.length} attached).`
+          );
+          break;
+        }
+      } else {
+        stalledAttempts = 0;
       }
     }
   }
@@ -1229,6 +1245,7 @@ async function runProductInTab(context, existingPage, productId, opts) {
     if (!page) {
       page = await context.newPage();
     }
+    await page.bringToFront().catch(() => {});
 
     page.on("response", async (res) => {
       try {
@@ -1647,12 +1664,18 @@ async function main() {
     executablePath: browserPath,
     headless: false,
     ignoreDefaultArgs: ["--enable-automation", "--no-sandbox"],
+    args: ["--no-first-run", "--no-default-browser-check"],
     viewport: { width: 1440, height: 900 },
     acceptDownloads: true,
   });
 
   try {
-    const firstPage = context.pages()[0] || (await context.newPage());
+    const existingPages = context.pages();
+    const firstPage = existingPages[0] || (await context.newPage());
+    for (const extra of existingPages.slice(1)) {
+      await extra.close().catch(() => {});
+    }
+    await firstPage.bringToFront().catch(() => {});
     await firstPage.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
 
     // Fast 12s auth check in normal generation mode (never stall 180s)

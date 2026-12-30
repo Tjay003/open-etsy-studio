@@ -976,8 +976,100 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
 
     let stdout = "";
     let stderr = "";
+    let stdoutLineBuf = "";
+    const handleLiveProgressLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line.startsWith("[flow-runner]")) return;
+
+      const prodMatch = line.match(/\[flow-runner\]\s+\[([^\]]+)\]\s+(.*)$/);
+      const matchedProductId = prodMatch?.[1] ?? null;
+      const body = prodMatch ? prodMatch[2]! : line.replace(/^\[flow-runner\]\s*/, "");
+
+      const targetTask = matchedProductId
+        ? claimedTasks.find((t) => t.product_id === matchedProductId)
+        : claimedTasks.length === 1
+          ? claimedTasks[0]
+          : undefined;
+      if (!targetTask || batch.cancelledIds.has(targetTask.id)) return;
+
+      const fresh = getTask(db, targetTask.id);
+      if (!fresh || fresh.status === "cancelled" || fresh.status === "completed") return;
+
+      let pct: number | null = null;
+      let stage = "";
+      let stageStatus: "started" | "done" = "started";
+      let note = "";
+      let metrics: Record<string, string | number | boolean> | undefined;
+
+      const projMatch = body.match(/Created project:\s*(https?:\/\/\S+)/i);
+      const capMatch = body.match(/Captured image #(\d+)/i);
+
+      if (projMatch) {
+        pct = 52;
+        stage = "flow.launch";
+        stageStatus = "done";
+        note = "Created Google Flow project.";
+        metrics = { projectUrl: projMatch[1]! };
+      } else if (/uploaded to library|Uploaded \d+ ref image/i.test(body)) {
+        pct = 60;
+        stage = "flow.upload";
+        stageStatus = "done";
+        note = "Uploaded reference images to Flow library.";
+      } else if (/Attached \d+\/\d+ ref image/i.test(body)) {
+        pct = 65;
+        stage = "flow.attach";
+        stageStatus = "done";
+        note = body;
+      } else if (/Submitted prompt/i.test(body)) {
+        pct = 70;
+        stage = "flow.generate";
+        stageStatus = "started";
+        note = "Generating 5 scenes in Google Flow...";
+      } else if (/Detected \d+ generated tile|Extracting tile/i.test(body)) {
+        pct = 82;
+        stage = "flow.capture";
+        stageStatus = "started";
+        note = "Extracting full-res 1K scenes...";
+      } else if (capMatch) {
+        const n = Number(capMatch[1]);
+        pct = Math.min(95, 84 + n * 2);
+        stage = "scrub";
+        stageStatus = "started";
+        note = `Captured & scrubbing scene #${n}...`;
+      }
+
+      if (pct !== null && stage) {
+        const updated = updateTask(db, fresh.id, {
+          status: "processing",
+          progressPercent: Math.max(fresh.progress_percent, pct),
+          progressMessage: note,
+          stageEvent: { stage, status: stageStatus, note, metrics },
+        });
+        sseBus.broadcast({
+          type: "task.updated",
+          shopId: updated.shop_id,
+          productId: updated.product_id,
+          taskId: updated.id,
+          message: updated.progress_message,
+        });
+      }
+    };
+
     child.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
+      const text = chunk.toString("utf8");
+      stdout += text;
+      stdoutLineBuf += text;
+      let nl = stdoutLineBuf.indexOf("\n");
+      while (nl !== -1) {
+        const line = stdoutLineBuf.slice(0, nl).replace(/\r$/, "");
+        stdoutLineBuf = stdoutLineBuf.slice(nl + 1);
+        try {
+          handleLiveProgressLine(line);
+        } catch {
+          // ignore progress parse errors
+        }
+        nl = stdoutLineBuf.indexOf("\n");
+      }
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
