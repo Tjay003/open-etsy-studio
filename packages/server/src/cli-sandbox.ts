@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export type CliProviderName = "agy" | "claude";
+export type CliProviderName = "agy" | "claude" | "codex" | "gemini" | "opencode";
+export type WorkerSpeedProfile = "fast" | "balanced" | "thorough";
 
 /**
  * Session-only agy settings: never touch files outside the job folder, and never run
@@ -43,6 +44,13 @@ export const JOB_INSTRUCTION =
   "Read ./prompt.md in the current folder and follow it exactly. View the image ./contact-sheet.jpg.";
 export const RETRY_INSTRUCTION_SUFFIX =
   " Then read ./retry.md: your previous answer failed validation. Fix every issue listed there and answer again.";
+
+export function buildJobInstruction(hasDetailSheet: boolean, isRetry = false): string {
+  const base = hasDetailSheet
+    ? "Read ./prompt.md in the current folder and follow it exactly. View ./contact-sheet.jpg and ./detail-sheet.jpg in parallel in one turn."
+    : JOB_INSTRUCTION;
+  return isRetry ? `${base}${RETRY_INSTRUCTION_SUFFIX}` : base;
+}
 
 export const SUPPLIER_TITLE_MAX = 300;
 export const SUPPLIER_DESCRIPTION_MAX = 8000;
@@ -155,40 +163,59 @@ export function killProcessTree(pid: number | undefined, platform = process.plat
 }
 
 /**
- * Picks the fastest reliable agy model for 1-shot copy/prompt jobs:
+ * Picks the best agy model for the chosen speed profile:
  * 1. Explicit OPEN_ETSY_STUDIO_CLI_MODEL env var
- * 2. When ~/.gemini/antigravity-cli/settings.json uses an Orchestrator model,
- *    prefer its fast `orchestrator.executor` model instead of double-turn planner+executor.
- * 3. Otherwise use settings.json `model`.
+ * 2. "fast" -> "Gemini Helium (Low)" (verified low-thinking mode, ~4x faster)
+ * 3. "balanced" -> settings.json orchestrator.executor or "Gemini Helium (Medium)"
+ * 4. "thorough" -> settings.json orchestrator.planner or "Gemini Neon (High)"
  */
-export function resolveAgyFastModel(home = os.homedir()): string | undefined {
+export function resolveAgyModelForSpeed(
+  speedProfile: WorkerSpeedProfile = "fast",
+  home = os.homedir()
+): string | undefined {
   const envOverride = process.env.OPEN_ETSY_STUDIO_CLI_MODEL?.trim();
   if (envOverride) return envOverride;
+  if (speedProfile === "fast") {
+    return "Gemini Helium (Low)";
+  }
   try {
     const file = path.join(home, ".gemini", "antigravity-cli", "settings.json");
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as {
       model?: unknown;
-      orchestrator?: { executor?: unknown };
+      orchestrator?: { executor?: unknown; planner?: unknown };
     };
     const model = typeof parsed.model === "string" ? parsed.model.trim() : "";
     const executor =
       typeof parsed.orchestrator?.executor === "string"
         ? parsed.orchestrator.executor.trim()
         : "";
+    const planner =
+      typeof parsed.orchestrator?.planner === "string"
+        ? parsed.orchestrator.planner.trim()
+        : "";
+    if (speedProfile === "thorough") {
+      return planner || (model && !model.toLowerCase().startsWith("orchestrator") ? model : "Gemini Neon (High)");
+    }
+    // balanced
     if (model.toLowerCase().startsWith("orchestrator") && executor) {
       return executor;
     }
-    return model || executor || undefined;
+    return model || executor || "Gemini Helium (Medium)";
   } catch {
-    return undefined;
+    return speedProfile === "thorough" ? "Gemini Neon (High)" : "Gemini Helium (Medium)";
   }
+}
+
+export function resolveAgyFastModel(home = os.homedir()): string | undefined {
+  return resolveAgyModelForSpeed("fast", home);
 }
 
 export function buildProviderInvocation(
   provider: CliProviderName,
   instruction: string,
   jailDir: string,
-  agyModel?: string
+  model?: string,
+  options?: { imagePaths?: string[] }
 ): { command: string; args: string[] } {
   if (provider === "agy") {
     return {
@@ -200,23 +227,61 @@ export function buildProviderInvocation(
         "stream-json",
         ...AGY_LOCKDOWN_FLAGS,
         `${AGY_CONFIG_DIR_FLAG}${jailDir}${AGY_CONFIG_DIR_SUFFIX}`,
-        ...(agyModel ? ["--model", agyModel] : []),
+        ...(model ? ["--model", model] : []),
         "--add-dir",
         jailDir,
       ],
     };
   }
+  if (provider === "claude") {
+    return {
+      command: "claude",
+      args: [
+        "-p",
+        instruction,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        ...CLAUDE_LOCKDOWN_FLAGS,
+        ...(model ? ["--model", model] : []),
+        "--add-dir",
+        jailDir,
+      ],
+    };
+  }
+  if (provider === "codex") {
+    const imageFlags: string[] = [];
+    for (const imgPath of options?.imagePaths ?? []) {
+      if (imgPath) imageFlags.push("--image", imgPath);
+    }
+    return {
+      command: "codex",
+      args: [
+        "exec",
+        "--sandbox",
+        "read-only",
+        "--skip-git-repo-check",
+        ...imageFlags,
+        ...(model ? ["--model", model] : []),
+        instruction,
+      ],
+    };
+  }
+  if (provider === "gemini") {
+    return {
+      command: "gemini",
+      args: [
+        "-p",
+        instruction,
+        "--output-format",
+        "json",
+        ...(model ? ["--model", model] : []),
+      ],
+    };
+  }
+  // opencode
   return {
-    command: "claude",
-    args: [
-      "-p",
-      instruction,
-      "--output-format",
-      "stream-json",
-      "--verbose",
-      ...CLAUDE_LOCKDOWN_FLAGS,
-      "--add-dir",
-      jailDir,
-    ],
+    command: "opencode",
+    args: ["run", ...(model ? ["--model", model] : []), instruction],
   };
 }

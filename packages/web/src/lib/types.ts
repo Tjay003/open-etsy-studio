@@ -267,6 +267,79 @@ export interface FlowStatusInfo {
   activeTaskIds: string[];
 }
 
+export type CliProviderId = "agy" | "claude" | "codex" | "gemini" | "opencode";
+export type DirectApiProviderId = "gemini_api" | "openai_compatible" | "anthropic_api";
+export type AiProviderId = CliProviderId | DirectApiProviderId;
+export type WorkerMode = "auto" | AiProviderId | "mcp_only";
+export type WorkerSpeedProfile = "fast" | "balanced" | "thorough";
+export type ImageScanMode = "adaptive" | "adaptive_plus_detail" | "full_zoom";
+
+export interface WorkerProviderOption {
+  id: AiProviderId;
+  name: string;
+  tier: "cli" | "api";
+  available: boolean;
+  detail: string;
+  defaultModel: string;
+  binaryPath?: string | null;
+}
+
+export interface WorkerStatusInfo {
+  available: boolean;
+  enabled: boolean;
+  provider: AiProviderId | null;
+  binaryPath: string | null;
+  model: string | null;
+  availableProviders: AiProviderId[];
+  activeTaskIds: string[];
+  config: {
+    enabled: boolean;
+    mode: WorkerMode;
+    speedProfile: WorkerSpeedProfile;
+    imageScanMode: ImageScanMode;
+    fallbackOrder: AiProviderId[];
+    cliModels: Partial<Record<CliProviderId, string>>;
+    directApi: {
+      hasGeminiApiKey: boolean;
+      geminiModel: string;
+      hasAnthropicApiKey: boolean;
+      anthropicModel: string;
+      openaiBaseUrl: string;
+      hasOpenaiApiKey: boolean;
+      openaiModel: string;
+    };
+  };
+  providers: WorkerProviderOption[];
+}
+
+export interface WorkerConfigPatch {
+  enabled?: boolean;
+  mode?: WorkerMode;
+  speedProfile?: WorkerSpeedProfile;
+  imageScanMode?: ImageScanMode;
+  fallbackOrder?: AiProviderId[];
+  cliModels?: Partial<Record<CliProviderId, string>>;
+  directApi?: {
+    geminiApiKey?: string;
+    geminiModel?: string;
+    clearGeminiApiKey?: boolean;
+    anthropicApiKey?: string;
+    anthropicModel?: string;
+    clearAnthropicApiKey?: boolean;
+    openaiBaseUrl?: string;
+    openaiApiKey?: string;
+    openaiModel?: string;
+    clearOpenaiApiKey?: boolean;
+  };
+}
+
+export interface WorkerTestResult {
+  ok: boolean;
+  providerId: AiProviderId;
+  latencyMs: number;
+  message: string;
+}
+
 export interface AgentTaskRecord {
   id: string;
   shop_id: string;

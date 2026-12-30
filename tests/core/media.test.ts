@@ -97,8 +97,10 @@ describe("48-tile evidence contact sheet", () => {
     });
 
     expect(sheet.manifest.total_images).toBe(48);
-    expect(sheet.width).toBe(6 * 220);
-    expect(sheet.height).toBe(8 * 220);
+    expect(sheet.width).toBe(6 * 300);
+    expect(sheet.height).toBe(8 * 300);
+    expect(sheet.tileSize).toBe(300);
+    expect(sheet.columns).toBe(6);
     expect(sheet.manifest.images[0].id).toBe("img-50");
     expect(sheet.manifest.images[0].reference).toBe(true);
     expect(sheet.manifest.images[1].id).toBe("img-45");
@@ -106,8 +108,69 @@ describe("48-tile evidence contact sheet", () => {
 
     const meta = await sharp(sheet.contactSheetBuffer).metadata();
     expect(meta.format).toBe("jpeg");
-    expect(meta.width).toBe(1320);
-    expect(meta.height).toBe(1760);
+    expect(meta.width).toBe(1800);
+    expect(meta.height).toBe(2400);
+  });
+
+  it("uses adaptive high-res tiles for small/medium galleries, builds detailSheet, and dedupes near-identical >12", async () => {
+    const sample = await makeBaseJpeg({ r: 100, g: 140, b: 180 }, 64);
+
+    // 4 tiles -> 2x2 @ 768px = 1536x1536
+    const four = await prepareEvidenceSheet({
+      productId: "prod-4",
+      images: Array.from({ length: 4 }, (_, i) => ({
+        id: `a-${i + 1}`,
+        role: "main" as const,
+        sort_index: i,
+        buffer: sample,
+      })),
+      allowRemoteFetch: false,
+    });
+    expect(four.columns).toBe(2);
+    expect(four.tileSize).toBe(768);
+    expect(four.width).toBe(1536);
+    expect(four.height).toBe(1536);
+
+    // 9 tiles -> 3x3 @ 512px = 1536x1536 + detail sheet with REF & SIZE
+    const nine = await prepareEvidenceSheet({
+      productId: "prod-9",
+      images: Array.from({ length: 9 }, (_, i) => ({
+        id: `b-${i + 1}`,
+        role: "main" as const,
+        sort_index: i,
+        buffer: sample,
+      })),
+      referenceImageId: "b-1",
+      sizingImageIds: ["b-4"],
+      includeDetailSheet: true,
+      allowRemoteFetch: false,
+    });
+    expect(nine.columns).toBe(3);
+    expect(nine.tileSize).toBe(512);
+    expect(nine.width).toBe(1536);
+    expect(nine.height).toBe(1536);
+    expect(nine.detailSheetBuffer).toBeDefined();
+    expect(nine.detailSheetTilePositions).toContain(1);
+    expect(nine.detailSheetTilePositions).toContain(2);
+
+    // Dedupes identical images when >12 while keeping REF and SIZE
+    const dupes = await prepareEvidenceSheet({
+      productId: "prod-dup",
+      images: Array.from({ length: 16 }, (_, i) => ({
+        id: `d-${i + 1}`,
+        role: "main" as const,
+        sort_index: i,
+        buffer: sample,
+      })),
+      referenceImageId: "d-1",
+      sizingImageIds: ["d-15"],
+      dedupeNearIdentical: true,
+      allowRemoteFetch: false,
+    });
+    expect(dupes.dedupedCount).toBeGreaterThan(0);
+    expect(dupes.manifest.total_images).toBeLessThan(16);
+    expect(dupes.manifest.images.some((e) => e.id === "d-1")).toBe(true);
+    expect(dupes.manifest.images.some((e) => e.id === "d-15")).toBe(true);
   });
 });
 

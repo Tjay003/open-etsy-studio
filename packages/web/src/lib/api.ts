@@ -6,6 +6,9 @@ import type {
   DraftRecord,
   FlowBrowserPreference,
   FlowStatusInfo,
+  WorkerConfigPatch,
+  WorkerStatusInfo,
+  WorkerTestResult,
   ListingExportRow,
   ProductDetailResponse,
   ProductFilterStatus,
@@ -448,6 +451,23 @@ export const studioApi = {
 
   getFlowStatus: () =>
     apiRequest<FlowStatusInfo>("/api/flow/status", undefined, "Could not load Google Flow status"),
+
+  getWorkerStatus: () =>
+    apiRequest<WorkerStatusInfo>("/api/worker/status", undefined, "Could not load AI worker status"),
+
+  updateWorkerConfig: (patch: WorkerConfigPatch) =>
+    apiRequest<{ ok: boolean } & WorkerStatusInfo>(
+      "/api/worker/config",
+      jsonInit("POST", patch),
+      "Could not save AI worker settings",
+    ),
+
+  testWorkerProvider: (providerId?: string) =>
+    apiRequest<WorkerTestResult>(
+      "/api/worker/test",
+      jsonInit("POST", providerId ? { providerId } : {}),
+      "Could not test AI provider",
+    ),
 
   setFlowBrowser: (browser: FlowBrowserPreference) =>
     apiRequest<{ ok: boolean } & FlowStatusInfo>(

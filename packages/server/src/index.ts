@@ -17,24 +17,51 @@ export {
 export { StudioSseBus, SSE_KEEPALIVE_INTERVAL_MS, type StudioSseEvent } from "./sse.js";
 export { openBrowser } from "./launcher.js";
 export {
+  buildJobInstruction,
   buildProviderInvocation,
   buildSpawnPlan,
   fenceSiblingData,
   fenceSupplierData,
   killProcessTree,
   resolveAgyFastModel,
+  resolveAgyModelForSpeed,
   resolveExecutable,
   sanitizeUntrusted,
   type CliProviderName,
+  type WorkerSpeedProfile,
 } from "./cli-sandbox.js";
 export {
+  autoHealDraft,
   buildCombinedCopyAndPromptsPrompt,
   buildCopyOnlyPrompt,
   buildScenePromptsOnlyPrompt,
   buildTileZoomGuidance,
   COPYWRITING_SYSTEM_PROMPT,
   parseCliJsonOutput,
+  type AutoHealDraftInput,
+  type AutoHealDraftResult,
 } from "./cli-prompts.js";
+export {
+  buildProviderOptions,
+  createDefaultWorkerConfig,
+  loadWorkerConfig,
+  maskWorkerConfig,
+  resolveProviderChain,
+  runDirectGeminiApi,
+  runDirectOpenAiCompatibleApi,
+  runDirectAnthropicApi,
+  saveWorkerConfig,
+  testProviderConnection,
+  type AiProviderId,
+  type AiWorkerConfigPatch,
+  type AiWorkerStoredConfig,
+  type DirectApiProviderId,
+  type ImageScanMode,
+  type PublicAiWorkerConfig,
+  type WorkerMode,
+  type WorkerProviderOption,
+  type WorkerTestResult,
+} from "./ai-providers.js";
 export {
   createCliWorkerService,
   type CliCommandExecutor,

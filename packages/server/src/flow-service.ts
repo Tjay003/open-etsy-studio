@@ -108,6 +108,7 @@ export interface RunFlowTasksInput {
   flowConfig?: FlowConfigInput;
   onlyMissingSlots?: boolean;
   serverUrl: string;
+  waitForPrompts?: boolean;
 }
 
 export interface FlowService {
@@ -857,7 +858,7 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
   };
 
   const runFlowTasks = (input: RunFlowTasksInput) => {
-    const { tasks, flowConfig, onlyMissingSlots, serverUrl } = input;
+    const { tasks, flowConfig, onlyMissingSlots, serverUrl, waitForPrompts } = input;
     if (tasks.length === 0) {
       return { started: false, taskIds: [] };
     }
@@ -873,24 +874,43 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
         active = claimTask(db, current.id);
       }
 
-      const updated = updateTask(db, active.id, {
-        status: "processing",
-        progressPercent: Math.max(active.progress_percent, 10),
-        progressMessage: "Launching Google Flow runner...",
-        stageEvent: {
-          stage: "flow.launch",
-          status: "started",
-          note: "Launching Google Flow runner...",
-        },
-      });
-      sseBus.broadcast({
-        type: "task.updated",
-        shopId: updated.shop_id,
-        productId: updated.product_id,
-        taskId: updated.id,
-        message: updated.progress_message,
-      });
-      claimedTasks.push(updated);
+      if (waitForPrompts) {
+        const updated = updateTask(db, active.id, {
+          status: "processing",
+          stageEvent: {
+            stage: "flow.warmup",
+            status: "started",
+            note: "Pre-warming Google Flow browser in parallel...",
+          },
+        });
+        sseBus.broadcast({
+          type: "task.updated",
+          shopId: updated.shop_id,
+          productId: updated.product_id,
+          taskId: updated.id,
+          message: updated.progress_message,
+        });
+        claimedTasks.push(updated);
+      } else {
+        const updated = updateTask(db, active.id, {
+          status: "processing",
+          progressPercent: Math.max(active.progress_percent, 10),
+          progressMessage: "Launching Google Flow runner...",
+          stageEvent: {
+            stage: "flow.launch",
+            status: "started",
+            note: "Launching Google Flow runner...",
+          },
+        });
+        sseBus.broadcast({
+          type: "task.updated",
+          shopId: updated.shop_id,
+          productId: updated.product_id,
+          taskId: updated.id,
+          message: updated.progress_message,
+        });
+        claimedTasks.push(updated);
+      }
     }
 
     if (claimedTasks.length === 0) {
@@ -945,6 +965,9 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       args.push("--browser", flowConfig.browser);
     } else if (activeBrowser?.path) {
       args.push("--browser", activeBrowser.path);
+    }
+    if (waitForPrompts) {
+      args.push("--wait-for-prompts");
     }
 
     if (onlyMissingSlots && productIds.length === 1) {
@@ -1001,8 +1024,30 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       let note = "";
       let metrics: Record<string, string | number | boolean> | undefined;
 
+      const warmMatch = body.match(/Project pre-warmed \(waiting for prompts\):\s*(https?:\/\/\S+)/i);
       const projMatch = body.match(/Created project:\s*(https?:\/\/\S+)/i);
       const capMatch = body.match(/Captured image #(\d+)/i);
+
+      if (warmMatch) {
+        const updated = updateTask(db, fresh.id, {
+          status: "processing",
+          progressPercent: fresh.progress_percent,
+          stageEvent: {
+            stage: "flow.warmup",
+            status: "done",
+            note: "Flow project pre-warmed in parallel while AI drafts copy.",
+            metrics: { projectUrl: warmMatch[1]! },
+          },
+        });
+        sseBus.broadcast({
+          type: "task.updated",
+          shopId: updated.shop_id,
+          productId: updated.product_id,
+          taskId: updated.id,
+          message: updated.progress_message,
+        });
+        return;
+      }
 
       if (projMatch) {
         pct = 52;
@@ -1102,7 +1147,7 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       for (const task of claimedTasks) {
         if (batch.cancelledIds.has(task.id)) continue;
         const fresh = getTask(db, task.id);
-        if (!fresh || fresh.status === "cancelled") continue;
+        if (!fresh || fresh.status === "cancelled" || fresh.status === "failed") continue;
 
         const itemResult =
           resultsByTaskId.get(task.id) ??

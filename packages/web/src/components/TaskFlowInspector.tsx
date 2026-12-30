@@ -247,12 +247,18 @@ function getActiveNodeIndex(
     const lastKey = mapStageToNodeKey(last.stage);
     const eventIdx = FULL_NODES.findIndex((n) => n.key === lastKey);
     if (task.status === "processing" && last.status === "done") {
+      if (last.stage === "flow.warmup") {
+        return pctIdx;
+      }
       if ((lastKey === "draft" || lastKey === "seo") && !isCopyOnly) {
         return Math.max(5, pctIdx);
       }
       if (eventIdx >= 0) {
         return Math.max(Math.min(FULL_NODES.length - 1, eventIdx + 1), pctIdx);
       }
+    }
+    if (last.stage === "flow.warmup") {
+      return pctIdx;
     }
     if (eventIdx >= 0) {
       return Math.max(eventIdx, pctIdx);
@@ -338,6 +344,33 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
       ? resultObj.projectUrl.trim()
       : null;
   }, [stageLog, resultObj]);
+
+  const timingPills = useMemo(() => {
+    const pills: Array<{ label: string; value: string; tone?: "ok" | "accent" | "neutral" }> = [];
+    const sheetDone = [...stageLog].reverse().find((e) => e.stage === "sheet" && e.status === "done");
+    if (sheetDone?.metrics?.durationSec !== undefined) {
+      pills.push({ label: "Sheet", value: `${sheetDone.metrics.durationSec}s`, tone: "neutral" });
+    }
+    const copyDone = [...stageLog].reverse().find((e) => (e.stage === "copy" || e.stage === "done") && e.status === "done" && typeof e.metrics?.durationSec === "number");
+    if (copyDone?.metrics) {
+      const prov = typeof copyDone.metrics.provider === "string" ? copyDone.metrics.provider : "";
+      const spd = typeof copyDone.metrics.speedProfile === "string" ? ` (${copyDone.metrics.speedProfile})` : "";
+      pills.push({
+        label: prov ? `${prov}${spd}` : "AI",
+        value: `${copyDone.metrics.durationSec}s`,
+        tone: "accent",
+      });
+    }
+    const warmDone = stageLog.find((e) => e.stage === "flow.warmup" && e.status === "done");
+    if (warmDone) {
+      pills.push({ label: "Flow Warmup", value: "parallel", tone: "ok" });
+    }
+    const flowFinish = [...stageLog].reverse().find((e) => e.stage === "flow.finish" && typeof e.metrics?.durationSec === "number");
+    if (flowFinish?.metrics?.durationSec !== undefined) {
+      pills.push({ label: "Flow", value: `${flowFinish.metrics.durationSec}s`, tone: "neutral" });
+    }
+    return pills;
+  }, [stageLog]);
 
   if (!task) return null;
 
@@ -750,6 +783,26 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
               </dl>
             </div>
           </div>
+
+          {timingPills.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {timingPills.map((pill) => (
+                <span
+                  key={pill.label}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold ${
+                    pill.tone === "ok"
+                      ? "border-ok-fg/40 bg-ok-bg text-ok-fg"
+                      : pill.tone === "accent"
+                        ? "border-accent/50 bg-[#FFF7F2] text-accent-text"
+                        : "border-hair bg-card text-ink"
+                  }`}
+                >
+                  <span className="text-muted">{pill.label}:</span>
+                  <span>{pill.value}</span>
+                </span>
+              ))}
+            </div>
+          )}
 
           <div className="rounded-control border border-line bg-card p-3 shadow-hard-xs">
             <div className="mb-1.5 flex items-center justify-between gap-2">

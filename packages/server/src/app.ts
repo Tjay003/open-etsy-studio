@@ -2358,11 +2358,56 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
   });
 
   app.post("/api/worker/config", async (c) => {
+    const providerEnum = z.enum([
+      "agy",
+      "claude",
+      "codex",
+      "gemini",
+      "opencode",
+      "gemini_api",
+      "openai_compatible",
+      "anthropic_api",
+    ]);
     const body = z
-      .object({ enabled: z.boolean() })
+      .object({
+        enabled: z.boolean().optional(),
+        mode: z.union([z.enum(["auto", "mcp_only"]), providerEnum]).optional(),
+        speedProfile: z.enum(["fast", "balanced", "thorough"]).optional(),
+        imageScanMode: z
+          .enum(["adaptive", "adaptive_plus_detail", "full_zoom"])
+          .optional(),
+        fallbackOrder: z.array(providerEnum).optional(),
+        cliModels: z.record(z.string()).optional(),
+        directApi: z
+          .object({
+            geminiApiKey: z.string().optional(),
+            geminiModel: z.string().optional(),
+            clearGeminiApiKey: z.boolean().optional(),
+            anthropicApiKey: z.string().optional(),
+            anthropicModel: z.string().optional(),
+            clearAnthropicApiKey: z.boolean().optional(),
+            openaiBaseUrl: z.string().optional(),
+            openaiApiKey: z.string().optional(),
+            openaiModel: z.string().optional(),
+            clearOpenaiApiKey: z.boolean().optional(),
+          })
+          .optional(),
+      })
       .parse(await c.req.json());
-    const status = cliWorkerService.setEnabled(body.enabled);
+    const status = cliWorkerService.updateConfig(body);
     return c.json({ ok: true, ...status });
+  });
+
+  app.post("/api/worker/test", async (c) => {
+    const raw = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const providerId =
+      typeof raw.providerId === "string" && raw.providerId.trim()
+        ? raw.providerId.trim()
+        : undefined;
+    const result = await cliWorkerService.testProvider(
+      providerId as Parameters<typeof cliWorkerService.testProvider>[0]
+    );
+    return c.json(result);
   });
 
   app.get("/api/flow/status", (c) => {

@@ -57,6 +57,9 @@ export function buildTileZoomGuidance(params: {
   pinnedSizingTiles?: number[];
   tilesDir?: string;
   tileExtMap?: Record<number, string>;
+  contactSheetTilePx?: number;
+  detailSheetTilePositions?: number[];
+  imageScanMode?: "adaptive" | "adaptive_plus_detail" | "full_zoom";
 }): string {
   const count = Math.max(0, Math.floor(params.tileCount));
   if (count === 0) return "";
@@ -68,21 +71,37 @@ export function buildTileZoomGuidance(params: {
   const pinned = (params.pinnedSizingTiles ?? []).filter(
     (n) => Number.isInteger(n) && n >= 1 && n <= count
   );
+  const mode = params.imageScanMode ?? "adaptive_plus_detail";
+  const tilePx = params.contactSheetTilePx ?? 512;
+  const detailPositions = (params.detailSheetTilePositions ?? []).filter(
+    (n) => Number.isInteger(n) && n >= 1 && n <= count
+  );
 
   const lines = [
     `FULL-RESOLUTION TILE ZOOM-IN (${dir}/${nameFor(1)} .. ${dir}/${nameFor(count)}, matching #1..#${count} on ./contact-sheet.jpg):`,
+    `- ./contact-sheet.jpg is adaptive high-resolution (${tilePx}px per tile). Inspect it directly in Turn 1.`,
   ];
 
-  if (pinned.length > 0) {
-    const pinnedPaths = pinned.map((n) => `${dir}/${nameFor(n)} (#${n})`).join(", ");
+  if (detailPositions.length > 0 && mode !== "adaptive") {
     lines.push(
-      `- PINNED SIZING / DIMENSION CHARTS: ${pinnedPaths} — Open these full-resolution file(s) with your file-reading tool to read exact dimensions, measurements, and printed specs.`
+      `- ./detail-sheet.jpg is ALREADY packed with 800px full-detail close-ups of tile(s) ${detailPositions.map((n) => `#${n}`).join(", ")}. Open ./contact-sheet.jpg and ./detail-sheet.jpg TOGETHER in one parallel turn.`
     );
   }
 
-  lines.push(
-    `- AUTOMATIC ZOOM-IN FOR DIMENSIONS & TEXT: Contact-sheet tiles are 208px thumbnails and small numbers blur. Scan ./contact-sheet.jpg for any tile showing measurement arrows, dimension diagrams, or spec tables, and open ONLY those 1–3 specific ${dir}/tile-XX file(s) before writing.`
-  );
+  if (pinned.length > 0) {
+    const pinnedPaths = pinned.map((n) => `${dir}/${nameFor(n)} (#${n})`).join(", ");
+    lines.push(`- PINNED SIZING / DIMENSION CHARTS: ${pinnedPaths}.`);
+  }
+
+  if (mode === "full_zoom") {
+    lines.push(
+      `- TURN DISCIPLINE: Open up to 4 key ${dir}/tile-XX files (dimension charts + hero close-up) in ONE single parallel batch before writing.`
+    );
+  } else {
+    lines.push(
+      `- TURN DISCIPLINE (FAST): Do NOT open individual ${dir}/tile-XX files unless a critical measurement number is literally unreadable on the sheet(s). If needed, open at most 2 tiles in ONE single parallel batch.`
+    );
+  }
 
   return lines.join("\n");
 }
@@ -219,15 +238,7 @@ Respond with ONLY a single raw JSON object (no markdown fences, no prose):
     "category": "Level 1 > Level 2 > Level 3 > Leaf Category",
     "price": null
   },
-  "evidence": [
-    { "id": "e1", "field": "material", "value": "...", "kind": "printed_image_fact", "source_path": "tile-01", "excerpt": "..." }
-  ],
-  "inspected_images": [
-    { "relative_path": "contact-sheet #1", "role": "main", "purpose": "Hero product angle" }
-  ],
-  "conflicts": [],
-  "omitted_fields": [],
-  "warnings": []
+  "grounding_notes": ["max 4 short verified material/dimension facts"]
 }`);
 
   return parts.join("\n");
@@ -305,15 +316,7 @@ export function buildCombinedCopyAndPromptsPrompt(params: {
     "category": "Level 1 > Level 2 > Level 3 > Leaf Category",
     "price": null
   },
-  "evidence": [
-    { "id": "e1", "field": "material", "value": "...", "kind": "printed_image_fact", "source_path": "tile-01", "excerpt": "..." }
-  ],
-  "inspected_images": [
-    { "relative_path": "contact-sheet #1", "role": "main", "purpose": "Hero product angle" }
-  ],
-  "conflicts": [],
-  "omitted_fields": [],
-  "warnings": [],
+  "grounding_notes": ["max 4 short verified material/dimension facts"],
   "scenePrompts": {
     "analysis": { "productType": "...", "scaleAndSetting": "...", "rationale": "..." },
     "flowPrompt": "...",
@@ -324,6 +327,161 @@ export function buildCombinedCopyAndPromptsPrompt(params: {
   ];
 
   return parts.join("\n");
+}
+
+export interface AutoHealDraftInput {
+  title: string;
+  description: string;
+  category: string;
+  tags: string[];
+}
+
+export interface AutoHealDraftResult extends AutoHealDraftInput {
+  healedActions: string[];
+}
+
+function normalizeToken(raw: string): string {
+  const lower = raw.toLowerCase().trim();
+  if (lower.length > 3 && lower.endsWith("s") && !lower.endsWith("ss")) {
+    return lower.slice(0, -1);
+  }
+  return lower;
+}
+
+/**
+ * Deterministically heals minor Etsy formatting/SEO slips in a drafted listing
+ * before scoring so trivial glitches never trigger an expensive full AI retry.
+ */
+export function autoHealDraft(
+  draft: AutoHealDraftInput,
+  options?: { policyFooter?: string | null }
+): AutoHealDraftResult {
+  const healedActions: string[] = [];
+
+  // 1. Heal title
+  let title = (draft.title ?? "").trim();
+  const origTitle = title;
+  if (/\||\/\/\//.test(title)) {
+    title = title.replace(/\s*(?:\||\/\/\/)\s*/g, ", ");
+  }
+  // Remove disallowed decorative symbols/currency/emoji while preserving normal punctuation & ™, ©, ®
+  title = title.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}$€£¥★☆♥♡♦♣♠•]/gu, "");
+  // Keep at most one occurrence of %, :, &, +
+  for (const sym of ["%", ":", "&", "+"]) {
+    let seen = false;
+    title = title
+      .split("")
+      .filter((ch) => {
+        if (ch !== sym) return true;
+        if (!seen) {
+          seen = true;
+          return true;
+        }
+        return false;
+      })
+      .join("");
+  }
+  title = title.replace(/\s{2,}/g, " ").replace(/,\s*,+/g, ",").replace(/^[,\s-]+|[,\s-]+$/g, "");
+  const fillerRemoved = title.replace(/^(?:gift for|best|stunning|must[- ]have|on sale)\s+/i, "");
+  if (fillerRemoved !== title && fillerRemoved.length >= 40) {
+    title = fillerRemoved;
+  }
+  if (title.length > 140) {
+    const slice = title.slice(0, 140);
+    const lastSpace = slice.lastIndexOf(" ");
+    title = (lastSpace >= 80 ? slice.slice(0, lastSpace) : slice).replace(/[,\s-]+$/g, "");
+  }
+  if (title !== origTitle) {
+    healedActions.push("Normalized title length/punctuation/filler");
+  }
+
+  // 2. Heal tags
+  const categoryNorms = new Set(
+    (draft.category ?? "")
+      .split(">")
+      .map((s) =>
+        s
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
+          .map(normalizeToken)
+          .join(" ")
+      )
+      .filter(Boolean)
+  );
+  const seenTags = new Set<string>();
+  const healedTags: string[] = [];
+  let tagsChanged = false;
+  for (const raw of draft.tags ?? []) {
+    const orig = String(raw ?? "").trim();
+    let tag = orig
+      .replace(/&/g, " and ")
+      .replace(/[^A-Za-z0-9 '\-™©®]/g, " ")
+      .replace(/^[-'\s]+/, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+    if (tag.length > 20 && tag.length <= 24) {
+      const trimmedStop = tag.replace(/\s+(?:for|the|and|with|in|of|to|on|by)$/i, "").trim();
+      if (trimmedStop.length <= 20) tag = trimmedStop;
+    }
+    if (!tag || tag.length > 20) {
+      if (orig) tagsChanged = true;
+      continue;
+    }
+    const normCat = tag
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(normalizeToken)
+      .join(" ");
+    if (categoryNorms.has(normCat)) {
+      tagsChanged = true;
+      continue;
+    }
+    const key = tag.toLowerCase();
+    if (seenTags.has(key)) {
+      tagsChanged = true;
+      continue;
+    }
+    if (tag !== orig) tagsChanged = true;
+    seenTags.add(key);
+    healedTags.push(tag);
+    if (healedTags.length >= 13) break;
+  }
+  if (tagsChanged || healedTags.length !== (draft.tags ?? []).length) {
+    healedActions.push(`Cleaned tags (${healedTags.length}/13 valid)`);
+  }
+
+  // 3. Heal description
+  let description = (draft.description ?? "").trim();
+  const origDesc = description;
+  description = description.replace(
+    /^(?:welcome to [^.\n!]*[.!\n]\s*|thank(?:s| you) for (?:visiting|stopping by)[^.\n!]*[.!\n]\s*)/i,
+    ""
+  );
+  description = description
+    .replace(/\baccording to supplier specifications,?\s*/gi, "")
+    .replace(/\bsupplier metadata\b/gi, "product details")
+    .replace(/\bsource evidence says\b/gi, "")
+    .trim();
+  const footer = options?.policyFooter?.trim();
+  if (footer) {
+    const probe = footer.slice(0, 24).toLowerCase();
+    if (!description.toLowerCase().includes(probe)) {
+      description = description ? `${description}\n\n${footer}` : footer;
+      healedActions.push("Appended shop policy footer");
+    }
+  }
+  if (description !== origDesc && !healedActions.includes("Appended shop policy footer")) {
+    healedActions.push("Cleaned description opener/attribution");
+  }
+
+  return {
+    title,
+    description,
+    category: (draft.category ?? "").trim(),
+    tags: healedTags,
+    healedActions,
+  };
 }
 
 function extractJsonObject(text: string): unknown {

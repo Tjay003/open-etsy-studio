@@ -79,6 +79,7 @@ function parseArgs(argv) {
     verifyOnly: false,
     checkAuth: false,
     keepTmp: false,
+    waitForPrompts: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -138,6 +139,7 @@ function parseArgs(argv) {
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--login-only") opts.loginOnly = true;
     else if (a === "--keep-tmp") opts.keepTmp = true;
+    else if (a === "--wait-for-prompts") opts.waitForPrompts = true;
     else if (a === "--help" || a === "-h") {
       console.log(`Usage: node scripts/flow-runner.mjs [--product <id> | --products <id1,id2>] [--login-only] [--check-auth] [--dry-run]
 Options:
@@ -1172,6 +1174,37 @@ function makeEmptyResult(productId, taskId, status, error, durationSec = 0) {
   };
 }
 
+async function waitForTaskPromptsReady(serverUrl, taskId, timeoutMs = 240_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${serverUrl}/api/tasks/${encodeURIComponent(taskId)}`);
+      if (res.ok) {
+        const data = await res.json();
+        const task = data.task || data;
+        if (task.status === "cancelled" || task.status === "failed" || task.status === "completed") {
+          return {
+            ready: false,
+            abortedStatus: task.status,
+            reason: task.error_message || task.progress_message || `Task ${task.status}`,
+          };
+        }
+        const stageLog = Array.isArray(task.stage_log) ? task.stage_log : [];
+        const hasPromptsDone = stageLog.some(
+          (e) => (e.stage === "copy" || e.stage === "prompts") && e.status === "done"
+        );
+        if (Number(task.progress_percent ?? 0) >= 45 || hasPromptsDone) {
+          return { ready: true };
+        }
+      }
+    } catch {
+      // Transient fetch error while server is busy; retry.
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return { ready: false, abortedStatus: "timeout", reason: "Timed out waiting for AI copy & prompts." };
+}
+
 async function runProductInTab(context, existingPage, productId, opts) {
   const startedAt = Date.now();
   const taskId = opts.taskMap[productId] || null;
@@ -1184,6 +1217,57 @@ async function runProductInTab(context, existingPage, productId, opts) {
   try {
     if (await isTaskCancelled(opts.server, taskId)) {
       return makeEmptyResult(productId, taskId, "cancelled", "Cancelled before start.");
+    }
+
+    if (!page) {
+      page = await context.newPage();
+    }
+    await page.bringToFront().catch(() => {});
+
+    const harvestProjectUrl = opts.projectMap[productId] || null;
+    let preWarmed = false;
+
+    // Parallel warmup: create Flow project & apply defaults BEFORE Phase A finishes
+    if (opts.waitForPrompts && !harvestProjectUrl && taskId) {
+      if (!page.url().includes("flow.google.com")) {
+        await page.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
+        const auth = await checkAuthenticatedFast(page, AUTH_CHECK_TIMEOUT_MS);
+        if (!auth.ok) {
+          return makeEmptyResult(
+            productId,
+            taskId,
+            "auth_required",
+            auth.reason,
+            Math.round((Date.now() - startedAt) / 1000)
+          );
+        }
+      }
+      const projectsTab = page.getByRole("tab", { name: /Projects/i }).first();
+      if (await projectsTab.isVisible({ timeout: 5000 }).catch(() => false)) {
+        await projectsTab.click();
+        await page.waitForTimeout(500);
+      }
+      const newProjBtn = page.getByRole("button", { name: /New project/i }).first();
+      await newProjBtn.click({ timeout: 15000 });
+      await page.waitForURL(/\/project\//, { timeout: 20000 });
+      projectUrl = page.url();
+      await configureImageDefaults(page, opts);
+      console.log(`[flow-runner] [${productId}] Project pre-warmed (waiting for prompts): ${projectUrl}`);
+
+      const waitPrompts = await waitForTaskPromptsReady(opts.server, taskId);
+      if (!waitPrompts.ready) {
+        return {
+          ...makeEmptyResult(
+            productId,
+            taskId,
+            "cancelled",
+            waitPrompts.reason || "Phase A stopped before prompts completed.",
+            Math.round((Date.now() - startedAt) / 1000)
+          ),
+          projectUrl,
+        };
+      }
+      preWarmed = true;
     }
 
     console.log(`[flow-runner] Fetching manifest/bundle for ${productId}...`);
@@ -1242,11 +1326,6 @@ async function runProductInTab(context, existingPage, productId, opts) {
       },
     };
 
-    if (!page) {
-      page = await context.newPage();
-    }
-    await page.bringToFront().catch(() => {});
-
     page.on("response", async (res) => {
       try {
         const url = res.url();
@@ -1271,7 +1350,6 @@ async function runProductInTab(context, existingPage, productId, opts) {
       }
     });
 
-    const harvestProjectUrl = opts.projectMap[productId] || null;
     if (harvestProjectUrl) {
       projectUrl = harvestProjectUrl;
       console.log(`[flow-runner] [${productId}] Fast-harvest mode -> ${harvestProjectUrl}`);
@@ -1299,53 +1377,55 @@ async function runProductInTab(context, existingPage, productId, opts) {
       state.promptSubmitted = true;
       await extractGeneratedTilesLightbox(page, state, bundle, expectedCount);
     } else {
-      if (!page.url().includes("flow.google.com")) {
-        await page.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
-        const auth = await checkAuthenticatedFast(page, AUTH_CHECK_TIMEOUT_MS);
-        if (!auth.ok) {
+      if (!preWarmed) {
+        if (!page.url().includes("flow.google.com")) {
+          await page.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
+          const auth = await checkAuthenticatedFast(page, AUTH_CHECK_TIMEOUT_MS);
+          if (!auth.ok) {
+            return {
+              ...makeEmptyResult(
+                productId,
+                taskId,
+                "auth_required",
+                auth.reason,
+                Math.round((Date.now() - startedAt) / 1000)
+              ),
+              expectedCount,
+            };
+          }
+        }
+
+        // 1. Go to Projects -> + New project
+        const projectsTab = page.getByRole("tab", { name: /Projects/i }).first();
+        if (await projectsTab.isVisible({ timeout: 5000 }).catch(() => false)) {
+          await projectsTab.click();
+          await page.waitForTimeout(500);
+        }
+        const newProjBtn = page.getByRole("button", { name: /New project/i }).first();
+        try {
+          await newProjBtn.click({ timeout: 15000 });
+          await page.waitForURL(/\/project\//, { timeout: 20000 });
+          projectUrl = page.url();
+        } catch (err) {
           return {
             ...makeEmptyResult(
               productId,
               taskId,
-              "auth_required",
-              auth.reason,
+              "ui_drift",
+              `Could not create Flow project (UI changed?): ${err instanceof Error ? err.message : String(err)}`,
               Math.round((Date.now() - startedAt) / 1000)
             ),
             expectedCount,
           };
         }
-      }
+        console.log(`[flow-runner] [${productId}] Created project: ${projectUrl}`);
 
-      // 1. Go to Projects -> + New project
-      const projectsTab = page.getByRole("tab", { name: /Projects/i }).first();
-      if (await projectsTab.isVisible({ timeout: 5000 }).catch(() => false)) {
-        await projectsTab.click();
-        await page.waitForTimeout(500);
+        // 2. Apply Image defaults
+        await configureImageDefaults(page, opts);
+        console.log(
+          `[flow-runner] [${productId}] Defaults: ${opts.model} · ${opts.ratio} · x${opts.outputs} · ${opts.resolution} · ${opts.thinking}`
+        );
       }
-      const newProjBtn = page.getByRole("button", { name: /New project/i }).first();
-      try {
-        await newProjBtn.click({ timeout: 15000 });
-        await page.waitForURL(/\/project\//, { timeout: 20000 });
-        projectUrl = page.url();
-      } catch (err) {
-        return {
-          ...makeEmptyResult(
-            productId,
-            taskId,
-            "ui_drift",
-            `Could not create Flow project (UI changed?): ${err instanceof Error ? err.message : String(err)}`,
-            Math.round((Date.now() - startedAt) / 1000)
-          ),
-          expectedCount,
-        };
-      }
-      console.log(`[flow-runner] [${productId}] Created project: ${projectUrl}`);
-
-      // 2. Apply Image defaults
-      await configureImageDefaults(page, opts);
-      console.log(
-        `[flow-runner] [${productId}] Defaults: ${opts.model} · ${opts.ratio} · x${opts.outputs} · ${opts.resolution} · ${opts.thinking}`
-      );
 
       // 3. Upload ALL reference images, wait until uploaded, then attach them to the chatbox
       if (bundle.refFiles.length > 0) {

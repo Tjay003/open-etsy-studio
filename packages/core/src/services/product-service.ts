@@ -227,6 +227,13 @@ export interface BuildContactSheetResult {
   tilesCount: number;
   width: number;
   height: number;
+  tileSize?: number;
+  columns?: number;
+  dedupedCount?: number;
+  detailSheetPath?: string | null;
+  detailSheetAbsolutePath?: string | null;
+  detailSheetPublicUrl?: string | null;
+  detailSheetTilePositions?: number[];
   manifest: EvidenceSheetResult["manifest"];
   cached?: boolean;
   sizingImages: Array<{
@@ -365,6 +372,10 @@ function contactSheetRelPath(shopId: string, productId: string): string {
 
 function contactSheetMetaRelPath(shopId: string, productId: string): string {
   return `shops/${shopId}/products/${productId}/evidence/contact-sheet.meta.json`;
+}
+
+function detailSheetRelPath(shopId: string, productId: string): string {
+  return `shops/${shopId}/products/${productId}/evidence/detail-sheet.jpg`;
 }
 
 /**
@@ -1199,6 +1210,11 @@ interface ContactSheetMeta {
   tilesCount: number;
   width: number;
   height: number;
+  tileSize?: number;
+  columns?: number;
+  dedupedCount?: number;
+  detailSheetPath?: string | null;
+  detailSheetTilePositions?: number[];
   manifest: EvidenceSheetResult["manifest"];
   builtAt: string;
 }
@@ -1266,6 +1282,10 @@ export async function buildProductContactSheet(
         typeof meta.height === "number" &&
         meta.manifest
       ) {
+        const detailExists =
+          typeof meta.detailSheetPath === "string" &&
+          meta.detailSheetPath.length > 0 &&
+          store.assetExists(meta.detailSheetPath);
         return {
           localPath: relPath,
           absolutePath: store.resolvePath(relPath),
@@ -1273,6 +1293,19 @@ export async function buildProductContactSheet(
           tilesCount: meta.tilesCount,
           width: meta.width,
           height: meta.height,
+          tileSize: meta.tileSize,
+          columns: meta.columns,
+          dedupedCount: meta.dedupedCount,
+          detailSheetPath: detailExists ? meta.detailSheetPath : null,
+          detailSheetAbsolutePath: detailExists
+            ? store.resolvePath(meta.detailSheetPath!)
+            : null,
+          detailSheetPublicUrl: detailExists
+            ? assetPublicUrl(meta.detailSheetPath!)
+            : null,
+          detailSheetTilePositions: detailExists
+            ? meta.detailSheetTilePositions ?? []
+            : [],
           manifest: meta.manifest,
           cached: true,
           sizingImages,
@@ -1289,16 +1322,32 @@ export async function buildProductContactSheet(
     referenceImageId: product.reference_image_id,
     sizingImageIds: product.sizing_image_ids,
     allowRemoteFetch: options.allowRemoteFetch ?? true,
+    includeDetailSheet: true,
+    dedupeNearIdentical: evidenceImages.length > 12,
     images: evidenceImages,
   });
 
   const storedPath = store.writeAsset(relPath, sheet.contactSheetBuffer);
   const absolutePath = store.resolvePath(storedPath);
+  let storedDetailPath: string | null = null;
+  let storedDetailAbs: string | null = null;
+  if (sheet.detailSheetBuffer && sheet.detailSheetBuffer.length > 0) {
+    storedDetailPath = store.writeAsset(
+      detailSheetRelPath(row.shop_id, row.id),
+      sheet.detailSheetBuffer
+    );
+    storedDetailAbs = store.resolvePath(storedDetailPath);
+  }
   const metaPayload: ContactSheetMeta = {
     fingerprint,
     tilesCount: sheet.manifest.total_images,
     width: sheet.width,
     height: sheet.height,
+    tileSize: sheet.tileSize,
+    columns: sheet.columns,
+    dedupedCount: sheet.dedupedCount,
+    detailSheetPath: storedDetailPath,
+    detailSheetTilePositions: sheet.detailSheetTilePositions ?? [],
     manifest: sheet.manifest,
     builtAt: nowIso(),
   };
@@ -1311,6 +1360,13 @@ export async function buildProductContactSheet(
     tilesCount: sheet.manifest.total_images,
     width: sheet.width,
     height: sheet.height,
+    tileSize: sheet.tileSize,
+    columns: sheet.columns,
+    dedupedCount: sheet.dedupedCount,
+    detailSheetPath: storedDetailPath,
+    detailSheetAbsolutePath: storedDetailAbs,
+    detailSheetPublicUrl: storedDetailPath ? assetPublicUrl(storedDetailPath) : null,
+    detailSheetTilePositions: sheet.detailSheetTilePositions ?? [],
     manifest: sheet.manifest,
     cached: false,
     sizingImages,

@@ -6,13 +6,11 @@ import {
   buildProductContactSheet,
   claimTask,
   getProductDetail,
-  getSetting,
   getTask,
   resolveEffectiveSceneSlots,
   runPool,
   saveDraft,
   savePromptPack,
-  setSetting,
   updateTask,
   type AgentTask,
   type AssetStore,
@@ -20,6 +18,25 @@ import {
   type TaskKind,
 } from "@open-etsy-studio/core";
 import {
+  buildProviderOptions,
+  detectCliBinaries,
+  isCliProvider,
+  loadWorkerConfig,
+  maskWorkerConfig,
+  resolveModelForProvider,
+  resolveProviderChain,
+  runDirectProvider,
+  saveWorkerConfig,
+  testProviderConnection,
+  type AiProviderId,
+  type AiWorkerConfigPatch,
+  type DirectImageInput,
+  type PublicAiWorkerConfig,
+  type WorkerProviderOption,
+  type WorkerTestResult,
+} from "./ai-providers.js";
+import {
+  autoHealDraft,
   buildCombinedCopyAndPromptsPrompt,
   buildCopyOnlyPrompt,
   buildScenePromptsOnlyPrompt,
@@ -29,19 +46,15 @@ import {
 } from "./cli-prompts.js";
 import {
   AGY_CONFIG_DIR_SUFFIX,
+  buildJobInstruction,
   buildProviderInvocation,
   buildSpawnPlan,
-  JOB_INSTRUCTION,
   killProcessTree,
-  resolveAgyFastModel,
-  resolveExecutable,
-  RETRY_INSTRUCTION_SUFFIX,
   type CliProviderName,
 } from "./cli-sandbox.js";
 import type { FlowConfigInput, FlowService } from "./flow-service.js";
 import type { StudioSseBus } from "./sse.js";
 
-const CLI_WORKER_ENABLED_KEY = "local_cli_worker_enabled";
 const DEFAULT_CLI_TIMEOUT_MS = 240_000;
 const MAX_CONCURRENT_JOBS = 3;
 
@@ -65,11 +78,13 @@ export type CliCommandExecutor = (
 export interface CliWorkerStatus {
   available: boolean;
   enabled: boolean;
-  provider: CliProviderName | null;
+  provider: AiProviderId | null;
   binaryPath: string | null;
   model: string | null;
-  availableProviders: CliProviderName[];
+  availableProviders: AiProviderId[];
   activeTaskIds: string[];
+  config: PublicAiWorkerConfig;
+  providers: WorkerProviderOption[];
 }
 
 export interface CliWorkerServiceOptions {
@@ -79,12 +94,15 @@ export interface CliWorkerServiceOptions {
   sseBus: StudioSseBus;
   flowService: FlowService;
   executor?: CliCommandExecutor;
+  fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }
 
 export interface CliWorkerService {
   getStatus(): CliWorkerStatus;
   setEnabled(enabled: boolean): CliWorkerStatus;
+  updateConfig(patch: AiWorkerConfigPatch): CliWorkerStatus;
+  testProvider(providerId?: AiProviderId): Promise<WorkerTestResult>;
   canAutoHandle(kind: TaskKind): boolean;
   cancelTask(taskId: string): boolean;
   runTasks(tasks: AgentTask[], serverUrl: string): Promise<void>;
@@ -96,11 +114,6 @@ function extFromAssetPath(relPath: string): string {
   if (ext === "jpeg") return "jpg";
   if (ext === "jpg" || ext === "png" || ext === "webp") return ext;
   return "jpg";
-}
-
-function parseEnabledSetting(raw: string | null): boolean {
-  if (raw === null || raw === undefined) return true;
-  return raw !== "false" && raw !== "0";
 }
 
 const defaultCliExecutor: CliCommandExecutor = (command, args, opts) =>
@@ -207,10 +220,7 @@ function extractCopyDraft(payload: Record<string, unknown>) {
   const tags = Array.isArray(listing.tags)
     ? listing.tags.map((t) => String(t).trim()).filter(Boolean)
     : [];
-  const evidence = Array.isArray(payload.evidence) ? payload.evidence : [];
-  const conflicts = Array.isArray(payload.conflicts) ? payload.conflicts : [];
-  const warnings = Array.isArray(payload.warnings) ? payload.warnings : [];
-  return { title, description, category, tags, evidence, conflicts, warnings };
+  return { title, description, category, tags };
 }
 
 function extractScenePromptsPayload(
@@ -270,46 +280,59 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
   const timeoutMs = options.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS;
 
   const activeChildren = new Map<string, ChildProcess>();
+  const activeAbortControllers = new Map<string, AbortController>();
   const cancelledIds = new Set<string>();
   const activeTaskIds = new Set<string>();
 
-  const detectProviders = (): {
-    availableProviders: CliProviderName[];
-    provider: CliProviderName | null;
-    binaryPath: string | null;
-  } => {
+  const detectCliPaths = (): Partial<Record<CliProviderName, string>> => {
     if (options.executor) {
-      return { availableProviders: ["agy"], provider: "agy", binaryPath: "mock-executor" };
+      return { agy: "mock-executor" };
     }
-    const availableProviders: CliProviderName[] = [];
-    const agyPath = resolveExecutable("agy");
-    if (agyPath) availableProviders.push("agy");
-    const claudePath = resolveExecutable("claude");
-    if (claudePath) availableProviders.push("claude");
-    const provider = availableProviders[0] ?? null;
-    const binaryPath = provider === "agy" ? agyPath : provider === "claude" ? claudePath : null;
-    return { availableProviders, provider, binaryPath };
+    return detectCliBinaries();
   };
 
   const getStatus = (): CliWorkerStatus => {
-    const detected = detectProviders();
-    const enabled = parseEnabledSetting(getSetting(db, CLI_WORKER_ENABLED_KEY));
-    const model =
-      detected.provider === "agy" ? resolveAgyFastModel() ?? null : null;
+    const config = loadWorkerConfig(db);
+    const cliPaths = detectCliPaths();
+    const providers = buildProviderOptions(config, cliPaths);
+    const chain = resolveProviderChain(config, cliPaths);
+    const activeProvider = chain[0] ?? null;
+    const binaryPath =
+      activeProvider && isCliProvider(activeProvider)
+        ? cliPaths[activeProvider] ?? null
+        : null;
+    const model = activeProvider
+      ? resolveModelForProvider(activeProvider, config)
+      : null;
+
     return {
-      available: detected.availableProviders.length > 0,
-      enabled,
-      provider: detected.provider,
-      binaryPath: detected.binaryPath,
+      available: providers.some((p) => p.available),
+      enabled: config.enabled && config.mode !== "mcp_only",
+      provider: activeProvider,
+      binaryPath,
       model,
-      availableProviders: detected.availableProviders,
+      availableProviders: providers.filter((p) => p.available).map((p) => p.id),
       activeTaskIds: [...activeTaskIds],
+      config: maskWorkerConfig(config),
+      providers,
     };
   };
 
-  const setEnabled = (enabled: boolean): CliWorkerStatus => {
-    setSetting(db, CLI_WORKER_ENABLED_KEY, enabled ? "true" : "false");
+  const updateConfig = (patch: AiWorkerConfigPatch): CliWorkerStatus => {
+    saveWorkerConfig(db, patch);
     return getStatus();
+  };
+
+  const setEnabled = (enabled: boolean): CliWorkerStatus => {
+    return updateConfig({ enabled });
+  };
+
+  const testProvider = async (providerId?: AiProviderId): Promise<WorkerTestResult> => {
+    const config = loadWorkerConfig(db);
+    const cliPaths = detectCliPaths();
+    const chain = resolveProviderChain(config, cliPaths);
+    const target = providerId ?? chain[0] ?? "agy";
+    return testProviderConnection(target, config, cliPaths, options.fetchImpl);
   };
 
   const AUTO_HANDLED_KINDS = new Set<TaskKind>([
@@ -321,17 +344,26 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
 
   const canAutoHandle = (kind: TaskKind): boolean => {
     if (!AUTO_HANDLED_KINDS.has(kind)) return false;
-    const st = getStatus();
-    return st.available && st.enabled;
+    const config = loadWorkerConfig(db);
+    if (!config.enabled || config.mode === "mcp_only") return false;
+    const chain = resolveProviderChain(config, detectCliPaths());
+    return chain.length > 0;
   };
 
   const cancelTask = (taskId: string): boolean => {
-    const wasActive = activeTaskIds.has(taskId) || activeChildren.has(taskId);
+    const wasActive =
+      activeTaskIds.has(taskId) ||
+      activeChildren.has(taskId) ||
+      activeAbortControllers.has(taskId);
     if (wasActive) {
       cancelledIds.add(taskId);
       const child = activeChildren.get(taskId);
       if (child?.pid) {
         killProcessTree(child.pid);
+      }
+      const ctrl = activeAbortControllers.get(taskId);
+      if (ctrl) {
+        ctrl.abort();
       }
     }
     return wasActive;
@@ -353,59 +385,110 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
     return updated;
   };
 
-  const invokeCli = async (
-    taskId: string,
-    jailDir: string,
-    instruction: string,
-    providers: CliProviderName[]
-  ): Promise<{ provider: CliProviderName; parsed: Record<string, unknown> }> => {
-    const agyModel = resolveAgyFastModel();
+  const invokeProviderChain = async (params: {
+    taskId: string;
+    jailDir: string;
+    instruction: string;
+    promptText: string;
+    imageFiles: DirectImageInput[];
+    providers: AiProviderId[];
+  }): Promise<{ provider: AiProviderId; model: string; parsed: Record<string, unknown> }> => {
+    const config = loadWorkerConfig(db);
     const errors: string[] = [];
 
-    for (const provider of providers) {
-      if (cancelledIds.has(taskId) || isTaskCancelled(db, taskId)) {
+    for (let i = 0; i < params.providers.length; i += 1) {
+      const provider = params.providers[i]!;
+      if (cancelledIds.has(params.taskId) || isTaskCancelled(db, params.taskId)) {
         throw new Error("Task cancelled by user.");
       }
-      const inv = buildProviderInvocation(provider, instruction, jailDir, agyModel);
+
+      const model = resolveModelForProvider(provider, config);
       try {
-        const res = await executor(inv.command, inv.args, {
-          cwd: jailDir,
-          timeoutMs,
-          onProcess: (child) => {
-            activeChildren.set(taskId, child);
-          },
-        });
-        activeChildren.delete(taskId);
-        if (cancelledIds.has(taskId) || isTaskCancelled(db, taskId)) {
-          throw new Error("Task cancelled by user.");
+        if (isCliProvider(provider)) {
+          const inv = buildProviderInvocation(
+            provider,
+            params.instruction,
+            params.jailDir,
+            model || undefined,
+            { imagePaths: params.imageFiles.map((f) => f.path) }
+          );
+          const res = await executor(inv.command, inv.args, {
+            cwd: params.jailDir,
+            timeoutMs,
+            onProcess: (child) => {
+              activeChildren.set(params.taskId, child);
+            },
+          });
+          activeChildren.delete(params.taskId);
+          if (cancelledIds.has(params.taskId) || isTaskCancelled(db, params.taskId)) {
+            throw new Error("Task cancelled by user.");
+          }
+          if (res.code !== 0 && !res.stdout.trim()) {
+            throw new Error(res.stderr.trim() || `Exited with code ${res.code}`);
+          }
+          const parsed = parseCliJsonOutput(res.stdout);
+          return { provider, model, parsed };
         }
-        if (res.code !== 0 && !res.stdout.trim()) {
-          throw new Error(res.stderr.trim() || `Exited with code ${res.code}`);
+
+        // Tier 2 Direct Multimodal API
+        const controller = new AbortController();
+        activeAbortControllers.set(params.taskId, controller);
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const direct = await runDirectProvider({
+            providerId: provider,
+            config,
+            promptText: params.promptText,
+            imageFiles: params.imageFiles,
+            signal: controller.signal,
+            fetchImpl: options.fetchImpl,
+          });
+          if (cancelledIds.has(params.taskId) || isTaskCancelled(db, params.taskId)) {
+            throw new Error("Task cancelled by user.");
+          }
+          const parsed = parseCliJsonOutput(direct.stdout);
+          return { provider, model: direct.model, parsed };
+        } finally {
+          clearTimeout(timer);
+          activeAbortControllers.delete(params.taskId);
         }
-        const parsed = parseCliJsonOutput(res.stdout);
-        return { provider, parsed };
       } catch (err) {
-        activeChildren.delete(taskId);
-        if (cancelledIds.has(taskId) || isTaskCancelled(db, taskId)) {
+        activeChildren.delete(params.taskId);
+        activeAbortControllers.delete(params.taskId);
+        if (cancelledIds.has(params.taskId) || isTaskCancelled(db, params.taskId)) {
           throw new Error("Task cancelled by user.");
         }
-        errors.push(`${provider}: ${err instanceof Error ? err.message : String(err)}`);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        errors.push(`${provider}: ${errMsg}`);
+        const nextProvider = params.providers[i + 1];
+        if (nextProvider) {
+          pushProgress(params.taskId, {
+            status: "processing",
+            progressMessage: `${provider} failed — failing over to ${nextProvider}...`,
+            stageEvent: {
+              stage: "copy",
+              status: "warn",
+              note: `Failover: ${provider} failed (${errMsg.slice(0, 120)}) -> trying ${nextProvider}.`,
+            },
+          });
+        }
       }
     }
 
-    throw new Error(`All CLI providers failed. ${errors.join(" | ")}`);
+    throw new Error(`All AI providers failed. ${errors.join(" | ")}`);
   };
 
   const runSingleTask = async (task: AgentTask): Promise<AgentTask | null> => {
     if (!task.product_id) return null;
     if (cancelledIds.has(task.id) || isTaskCancelled(db, task.id)) return null;
 
-    const detected = detectProviders();
-    if (detected.availableProviders.length === 0) {
+    const config = loadWorkerConfig(db);
+    const chain = resolveProviderChain(config, detectCliPaths());
+    if (chain.length === 0) {
       pushProgress(task.id, {
         status: "failed",
-        errorMessage: "No local agy or claude CLI found on PATH.",
-        stageEvent: { stage: "error", status: "failed", note: "CLI binary not found." },
+        errorMessage: "No local AI CLI or direct API provider is available.",
+        stageEvent: { stage: "error", status: "failed", note: "No AI provider configured." },
       });
       return null;
     }
@@ -428,18 +511,23 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
         throw new Error(`Product not found: ${productId}`);
       }
 
+      const primaryProvider = chain[0]!;
+      const primaryModel = resolveModelForProvider(primaryProvider, config);
+
       pushProgress(task.id, {
         status: "processing",
-        progressPercent: 15,
-        progressMessage: `Building contact sheet & launching 1-shot ${detected.provider}...`,
+        progressPercent: 12,
+        progressMessage: `Building adaptive contact sheet (${config.imageScanMode})...`,
         stageEvent: {
-          stage: "inspect",
+          stage: "sheet",
           status: "started",
-          note: `Preparing contact sheet + zoomed tiles for 1-shot ${detected.provider}.`,
+          note: `Preparing adaptive evidence sheet for ${primaryProvider}.`,
         },
       });
 
+      const sheetStartMs = Date.now();
       const sheet = await buildProductContactSheet(db, productId, { assetStore, dataDir });
+      const sheetSec = Number(((Date.now() - sheetStartMs) / 1000).toFixed(2));
 
       // Prepare locked temp job folder + sibling empty agy config dir
       const rawDir = fs.mkdtempSync(path.join(os.tmpdir(), "oes-cli-job-"));
@@ -447,7 +535,23 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
       agyConfigDir = `${jailDir}${AGY_CONFIG_DIR_SUFFIX}`;
       fs.mkdirSync(agyConfigDir, { mode: 0o700, recursive: true });
 
-      fs.copyFileSync(sheet.absolutePath, path.join(jailDir, "contact-sheet.jpg"));
+      const contactSheetDest = path.join(jailDir, "contact-sheet.jpg");
+      fs.copyFileSync(sheet.absolutePath, contactSheetDest);
+
+      const imageFiles: DirectImageInput[] = [
+        { path: contactSheetDest, mimeType: "image/jpeg" },
+      ];
+      let hasDetailSheet = false;
+      if (
+        config.imageScanMode !== "adaptive" &&
+        sheet.detailSheetAbsolutePath &&
+        fs.existsSync(sheet.detailSheetAbsolutePath)
+      ) {
+        const detailDest = path.join(jailDir, "detail-sheet.jpg");
+        fs.copyFileSync(sheet.detailSheetAbsolutePath, detailDest);
+        imageFiles.push({ path: detailDest, mimeType: "image/jpeg" });
+        hasDetailSheet = true;
+      }
 
       const tilesDir = path.join(jailDir, "tiles");
       fs.mkdirSync(tilesDir, { recursive: true });
@@ -463,12 +567,33 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
         if (entry.sizing) pinnedSizingTiles.push(entry.position);
       }
 
+      pushProgress(task.id, {
+        status: "processing",
+        progressPercent: 26,
+        progressMessage: `Contact sheet ready (${sheet.tilesCount} tiles @ ${sheet.tileSize ?? 512}px${hasDetailSheet ? " + detail sheet" : ""}).`,
+        stageEvent: {
+          stage: "sheet",
+          status: "done",
+          note: `Built ${sheet.tilesCount}-tile sheet (${sheet.width}×${sheet.height})${hasDetailSheet ? ` + detail-sheet (${(sheet.detailSheetTilePositions ?? []).map((n) => `#${n}`).join(",")})` : ""} in ${sheetSec}s.`,
+          metrics: {
+            durationSec: sheetSec,
+            tilesCount: sheet.tilesCount,
+            tilePx: sheet.tileSize ?? 512,
+            detailTiles: hasDetailSheet ? (sheet.detailSheetTilePositions ?? []).length : 0,
+            dedupedCount: sheet.dedupedCount ?? 0,
+          },
+        },
+      });
+
       const shopSlots = resolveEffectiveSceneSlots(detail.shop.scene_slots);
       const shopProfile = buildShopContext(detail.shop as unknown as Record<string, unknown>);
       const tileZoomGuidance = buildTileZoomGuidance({
         tileCount: sheet.manifest.images.length,
         pinnedSizingTiles,
         tileExtMap,
+        contactSheetTilePx: sheet.tileSize,
+        detailSheetTilePositions: sheet.detailSheetTilePositions,
+        imageScanMode: config.imageScanMode,
       });
 
       const isCopyOnly = task.kind === "copywriting.create" || task.kind === "copywriting.tweak";
@@ -513,21 +638,28 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
 
       pushProgress(task.id, {
         status: "processing",
-        progressPercent: 30,
-        progressMessage: `Running 1-shot ${detected.provider} copy & prompt analysis...`,
+        progressPercent: 32,
+        progressMessage: `Running ${primaryProvider} (${config.speedProfile})...`,
         stageEvent: {
           stage: "copy",
           status: "started",
-          note: `Running 1-shot ${detected.provider} on contact-sheet.jpg.`,
+          note: `Running ${primaryProvider}${primaryModel ? ` · ${primaryModel}` : ""} (${config.speedProfile}).`,
+          metrics: {
+            provider: primaryProvider,
+            speedProfile: config.speedProfile,
+          },
         },
       });
 
-      const firstRun = await invokeCli(
-        task.id,
+      const aiStartMs = Date.now();
+      const firstRun = await invokeProviderChain({
+        taskId: task.id,
         jailDir,
-        JOB_INSTRUCTION,
-        detected.availableProviders
-      );
+        instruction: buildJobInstruction(hasDetailSheet, false),
+        promptText,
+        imageFiles,
+        providers: chain,
+      });
       let payload = firstRun.parsed;
 
       const wantsCopy = isCopyOnly || isFlow || Boolean(task.payload?.includeCopywriting);
@@ -535,9 +667,19 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
 
       let finalScore: number | null = null;
       let retried = false;
+      let healedCount = 0;
 
       if (wantsCopy && (payload.listing || typeof payload.title === "string")) {
         let draftData = extractCopyDraft(payload);
+        let healed = autoHealDraft(draftData, { policyFooter: shopProfile.policy_footer });
+        healedCount += healed.healedActions.length;
+        draftData = {
+          title: healed.title,
+          description: healed.description,
+          category: healed.category,
+          tags: healed.tags,
+        };
+
         let evalResult = saveDraft(db, {
           productId,
           title: draftData.title,
@@ -574,21 +716,25 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
           ].join("\n");
           fs.writeFileSync(path.join(jailDir, "retry.md"), retryNote, "utf8");
           try {
-            const secondRun = await invokeCli(
-              task.id,
+            const secondRun = await invokeProviderChain({
+              taskId: task.id,
               jailDir,
-              `${JOB_INSTRUCTION}${RETRY_INSTRUCTION_SUFFIX}`,
-              [firstRun.provider]
-            );
+              instruction: buildJobInstruction(hasDetailSheet, true),
+              promptText: `${promptText}\n\n${retryNote}`,
+              imageFiles,
+              providers: [firstRun.provider],
+            });
             payload = secondRun.parsed;
-            draftData = extractCopyDraft(payload);
-            if (draftData.title && draftData.description) {
+            const retryDraft = extractCopyDraft(payload);
+            if (retryDraft.title && retryDraft.description) {
+              healed = autoHealDraft(retryDraft, { policyFooter: shopProfile.policy_footer });
+              healedCount += healed.healedActions.length;
               evalResult = saveDraft(db, {
                 productId,
-                title: draftData.title,
-                description: draftData.description,
-                category: draftData.category,
-                tags: draftData.tags,
+                title: healed.title,
+                description: healed.description,
+                category: healed.category,
+                tags: healed.tags,
               });
               finalScore = evalResult.qualityReport.score;
             }
@@ -624,17 +770,27 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
         taskId: task.id,
       });
 
+      const aiSec = Math.round((Date.now() - aiStartMs) / 1000);
       const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
 
       if (isFlow) {
         return pushProgress(task.id, {
           status: "processing",
           progressPercent: 45,
-          progressMessage: `1-shot copy (${finalScore ?? "—"}/100) + ${promptCount} prompts ready (${elapsedSec}s). Launching Google Flow...`,
+          progressMessage: `Copy (${finalScore ?? "—"}/100) + ${promptCount} prompts ready (${aiSec}s). Handing off to Google Flow...`,
           stageEvent: {
             stage: "copy",
             status: "done",
-            note: `1-shot ${firstRun.provider} finished in ${elapsedSec}s${retried ? " (polished)" : ""}.`,
+            note: `${firstRun.provider} finished in ${aiSec}s${healedCount > 0 ? ` · ${healedCount} auto-fix` : ""}${retried ? " (polished)" : ""}.`,
+            metrics: {
+              durationSec: aiSec,
+              provider: firstRun.provider,
+              model: firstRun.model,
+              speedProfile: config.speedProfile,
+              seoScore: finalScore ?? 0,
+              healedCount,
+              retried,
+            },
           },
         });
       }
@@ -643,19 +799,33 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
         status: "completed",
         progressPercent: 100,
         progressMessage: wantsCopy
-          ? `1-shot ${firstRun.provider} done (${finalScore ?? "—"}/100) in ${elapsedSec}s.`
+          ? `${firstRun.provider} done (${finalScore ?? "—"}/100) in ${elapsedSec}s.`
           : `${promptCount} crisp Flow prompts saved in ${elapsedSec}s.`,
         result: {
           provider: firstRun.provider,
+          model: firstRun.model,
+          speedProfile: config.speedProfile,
           seoScore: finalScore,
           promptCount,
+          healedCount,
           retried,
           durationSec: elapsedSec,
+          aiDurationSec: aiSec,
+          sheetDurationSec: sheetSec,
         },
         stageEvent: {
           stage: "done",
           status: "done",
-          note: `1-shot ${firstRun.provider} completed in ${elapsedSec}s.`,
+          note: `${firstRun.provider} completed in ${elapsedSec}s${healedCount > 0 ? ` · ${healedCount} auto-fix` : ""}.`,
+          metrics: {
+            durationSec: aiSec,
+            provider: firstRun.provider,
+            model: firstRun.model,
+            speedProfile: config.speedProfile,
+            seoScore: finalScore ?? 0,
+            healedCount,
+            retried,
+          },
         },
       });
       return null;
@@ -671,6 +841,7 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
       return null;
     } finally {
       activeChildren.delete(task.id);
+      activeAbortControllers.delete(task.id);
       activeTaskIds.delete(task.id);
       cancelledIds.delete(task.id);
       if (jailDir) safeRmDir(jailDir);
@@ -682,17 +853,49 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
     const eligible = tasks.filter((t) => Boolean(t.product_id) && AUTO_HANDLED_KINDS.has(t.kind));
     if (eligible.length === 0) return;
 
+    // Phase 3: Parallel Google Flow browser/project warmup while Phase A runs.
+    const flowTasks = eligible.filter((t) => t.kind === "scene.flow");
+    const preWarmedTaskIds = new Set<string>();
+    if (flowTasks.length > 0) {
+      let canWarmFlow = false;
+      try {
+        const st = flowService.getStatus();
+        canWarmFlow = Boolean(st.browserFound && st.signedIn);
+      } catch {
+        canWarmFlow = false;
+      }
+      if (canWarmFlow) {
+        const firstPayload = (flowTasks[0]?.payload ?? {}) as Record<string, unknown>;
+        const rawCfg = firstPayload.flowConfig as FlowConfigInput | undefined;
+        try {
+          const warm = flowService.runFlowTasks({
+            tasks: flowTasks,
+            flowConfig: rawCfg,
+            onlyMissingSlots: Boolean(firstPayload.onlyMissingSlots),
+            serverUrl,
+            waitForPrompts: true,
+          });
+          if (warm.started) {
+            for (const id of warm.taskIds) preWarmedTaskIds.add(id);
+          }
+        } catch {
+          // Fall back to sequential Flow launch after Phase A finishes.
+        }
+      }
+    }
+
     const readyFlowTasks: AgentTask[] = [];
     await runPool(eligible, MAX_CONCURRENT_JOBS, async (t) => {
       const flowTask = await runSingleTask(t);
       if (flowTask) readyFlowTasks.push(flowTask);
     });
 
-    if (readyFlowTasks.length > 0) {
-      const firstPayload = (readyFlowTasks[0]?.payload ?? {}) as Record<string, unknown>;
+    const unstartedFlowTasks = readyFlowTasks.filter((t) => !preWarmedTaskIds.has(t.id));
+    if (unstartedFlowTasks.length > 0) {
+      const firstPayload = (unstartedFlowTasks[0]?.payload ?? {}) as Record<string, unknown>;
       const rawCfg = firstPayload.flowConfig as FlowConfigInput | undefined;
       flowService.runFlowTasks({
-        tasks: readyFlowTasks,
+        tasks: unstartedFlowTasks,
         flowConfig: rawCfg,
         onlyMissingSlots: Boolean(firstPayload.onlyMissingSlots),
         serverUrl,
@@ -705,11 +908,17 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
       killProcessTree(child.pid);
     }
     activeChildren.clear();
+    for (const ctrl of activeAbortControllers.values()) {
+      ctrl.abort();
+    }
+    activeAbortControllers.clear();
   };
 
   return {
     getStatus,
     setEnabled,
+    updateConfig,
+    testProvider,
     canAutoHandle,
     cancelTask,
     runTasks,

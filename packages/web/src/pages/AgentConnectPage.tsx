@@ -18,9 +18,14 @@ import { buildLiveBridgeCommand, buildMcpConfigJson } from "../lib/prompts";
 import type {
   FlowBrowserPreference,
   FlowStatusInfo,
+  ImageScanMode,
   StorageConfigInfo,
   StorageInspection,
   StudioStatus,
+  WorkerConfigPatch,
+  WorkerMode,
+  WorkerSpeedProfile,
+  WorkerStatusInfo,
 } from "../lib/types";
 
 export interface AgentConnectPageProps {
@@ -59,13 +64,76 @@ export function AgentConnectPage({
   const [flowStatus, setFlowStatus] = useState<FlowStatusInfo | null>(null);
   const [launchingFlow, setLaunchingFlow] = useState(false);
   const [verifyingFlow, setVerifyingFlow] = useState(false);
+  const [workerStatus, setWorkerStatus] = useState<WorkerStatusInfo | null>(null);
+  const [savingWorker, setSavingWorker] = useState(false);
+  const [testingWorker, setTestingWorker] = useState(false);
+  const [workerTestNote, setWorkerTestNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showApiConfig, setShowApiConfig] = useState(false);
+  const [geminiKeyInput, setGeminiKeyInput] = useState("");
+  const [geminiModelInput, setGeminiModelInput] = useState("");
+  const [anthropicKeyInput, setAnthropicKeyInput] = useState("");
+  const [anthropicModelInput, setAnthropicModelInput] = useState("");
+  const [openaiBaseUrlInput, setOpenaiBaseUrlInput] = useState("");
+  const [openaiKeyInput, setOpenaiKeyInput] = useState("");
+  const [openaiModelInput, setOpenaiModelInput] = useState("");
 
   useEffect(() => {
     studioApi
       .getFlowStatus()
       .then((info) => setFlowStatus(info))
       .catch(() => setFlowStatus(null));
+    studioApi
+      .getWorkerStatus()
+      .then((info) => {
+        setWorkerStatus(info);
+        setGeminiModelInput(info.config.directApi.geminiModel);
+        setAnthropicModelInput(info.config.directApi.anthropicModel);
+        setOpenaiBaseUrlInput(info.config.directApi.openaiBaseUrl);
+        setOpenaiModelInput(info.config.directApi.openaiModel);
+      })
+      .catch(() => setWorkerStatus(null));
   }, []);
+
+  const applyWorkerPatch = async (patch: WorkerConfigPatch, toastTitle: string) => {
+    setSavingWorker(true);
+    try {
+      const next = await studioApi.updateWorkerConfig(patch);
+      setWorkerStatus(next);
+      setGeminiModelInput(next.config.directApi.geminiModel);
+      setAnthropicModelInput(next.config.directApi.anthropicModel);
+      setOpenaiBaseUrlInput(next.config.directApi.openaiBaseUrl);
+      setOpenaiModelInput(next.config.directApi.openaiModel);
+      onToast({ tone: "ok", title: toastTitle });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not save AI engine settings",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setSavingWorker(false);
+    }
+  };
+
+  const handleTestWorker = async (providerId?: string) => {
+    setTestingWorker(true);
+    setWorkerTestNote(null);
+    try {
+      const res = await studioApi.testWorkerProvider(providerId);
+      setWorkerTestNote({ ok: res.ok, text: `${res.message}` });
+      onToast({
+        tone: res.ok ? "ok" : "error",
+        title: res.ok ? "Provider connection verified" : "Provider test failed",
+        detail: res.message,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Test failed";
+      setWorkerTestNote({ ok: false, text: msg });
+      onToast({ tone: "error", title: "Provider test failed", detail: msg });
+    } finally {
+      setTestingWorker(false);
+    }
+  };
 
   useEffect(() => {
     if (!flowStatus?.loginInProgress) return;
@@ -365,6 +433,485 @@ export function AgentConnectPage({
           </div>
         </div>
       </section>
+
+      {/* AI Copy & Prompt Engine */}
+      {workerStatus && (
+        <section className="card space-y-4 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="mono-head">AI Copy &amp; Prompt Engine</p>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-base font-bold text-ink">
+                  Universal Multi-Provider Worker
+                </h2>
+                <span
+                  className={`chip text-[10px] ${
+                    workerStatus.enabled && workerStatus.provider
+                      ? "border-line bg-ok-bg text-ok-fg"
+                      : "border-hair bg-bg-2 text-muted"
+                  }`}
+                >
+                  {workerStatus.enabled && workerStatus.provider
+                    ? `${workerStatus.provider}${workerStatus.model ? ` · ${workerStatus.model}` : ""}`
+                    : "MCP Bridge Only"}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-muted">
+                Works with local CLIs ($0 extra API), direct multimodal APIs (3–8s), local Ollama,
+                or MCP Bridge. Automatic failover moves to the next ready provider if one fails.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={testingWorker}
+                onClick={() => void handleTestWorker()}
+                className="btn-secondary min-h-[34px] px-3 text-xs disabled:opacity-60"
+              >
+                {testingWorker ? (
+                  <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={13} aria-hidden="true" />
+                )}
+                <span>Test Active</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingWorker}
+                onClick={() =>
+                  void applyWorkerPatch(
+                    { enabled: !workerStatus.enabled },
+                    workerStatus.enabled ? "Switched to MCP Bridge Only" : "Auto-Worker enabled",
+                  )
+                }
+                className={`min-h-[34px] rounded-control border-2 border-line px-3 text-xs font-bold shadow-hard-xs transition-colors ${
+                  workerStatus.enabled
+                    ? "bg-accent text-white"
+                    : "bg-bg-2 text-ink"
+                }`}
+              >
+                {workerStatus.enabled ? "Auto-Worker ON" : "Auto-Worker OFF"}
+              </button>
+            </div>
+          </div>
+
+          {workerTestNote && (
+            <div
+              className={`rounded-control border px-3 py-2 font-mono text-[11px] ${
+                workerTestNote.ok
+                  ? "border-ok-fg/40 bg-ok-bg text-ok-fg"
+                  : "border-danger-fg/40 bg-danger-bg text-danger-fg"
+              }`}
+            >
+              {workerTestNote.text}
+            </div>
+          )}
+
+          {/* Speed Profile & Image Scan Mode */}
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="rounded-control border border-hair bg-bg p-3">
+              <div className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-muted">
+                Speed Profile
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: "fast", label: "Fast (Low)" },
+                    { id: "balanced", label: "Balanced" },
+                    { id: "thorough", label: "Max Quality" },
+                  ] as Array<{ id: WorkerSpeedProfile; label: string }>
+                ).map((opt) => {
+                  const active = workerStatus.config.speedProfile === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={savingWorker}
+                      onClick={() =>
+                        void applyWorkerPatch(
+                          { speedProfile: opt.id },
+                          `Speed set to ${opt.label}`,
+                        )
+                      }
+                      className={`rounded-control border px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                        active
+                          ? "border-line bg-ink text-card shadow-hard-xs"
+                          : "border-hair bg-card text-muted hover:border-line hover:text-ink"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-control border border-hair bg-bg p-3">
+              <div className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-muted">
+                Image Scan Mode
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: "adaptive_plus_detail", label: "Adaptive + Detail" },
+                    { id: "adaptive", label: "Adaptive Sheet" },
+                    { id: "full_zoom", label: "Full Tile Zoom" },
+                  ] as Array<{ id: ImageScanMode; label: string }>
+                ).map((opt) => {
+                  const active = workerStatus.config.imageScanMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={savingWorker}
+                      onClick={() =>
+                        void applyWorkerPatch(
+                          { imageScanMode: opt.id },
+                          `Image scan set to ${opt.label}`,
+                        )
+                      }
+                      className={`rounded-control border px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                        active
+                          ? "border-line bg-ink text-card shadow-hard-xs"
+                          : "border-hair bg-card text-muted hover:border-line hover:text-ink"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Provider Selector Grid */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-muted">
+                Active Provider Mode
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowApiConfig((v) => !v)}
+                className="font-mono text-[11px] font-bold text-accent-text hover:underline"
+              >
+                {showApiConfig ? "Hide API / Ollama Setup" : "Configure Direct API / Ollama"}
+              </button>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {(
+                [
+                  {
+                    id: "auto" as WorkerMode,
+                    name: "Auto (Smart Failover)",
+                    detail: "Fastest ready API or local CLI",
+                    badge: `${workerStatus.availableProviders.length} ready`,
+                    ready: workerStatus.availableProviders.length > 0,
+                  },
+                  ...workerStatus.providers.map((p) => ({
+                    id: p.id as WorkerMode,
+                    name: p.name,
+                    detail: p.detail,
+                    badge: p.tier === "cli" ? (p.available ? "Installed" : "Missing") : p.available ? "Ready" : "Setup",
+                    ready: p.available,
+                  })),
+                  {
+                    id: "mcp_only" as WorkerMode,
+                    name: "MCP Bridge Only",
+                    detail: "Queue tasks for IDE/chat agents",
+                    badge: "Manual",
+                    ready: true,
+                  },
+                ]
+              ).map((item) => {
+                const selected = workerStatus.config.mode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={savingWorker}
+                    onClick={() => {
+                      if (
+                        item.id === "gemini_api" ||
+                        item.id === "openai_compatible" ||
+                        item.id === "anthropic_api"
+                      ) {
+                        setShowApiConfig(true);
+                      }
+                      void applyWorkerPatch({ mode: item.id }, `Provider mode: ${item.name}`);
+                    }}
+                    className={`rounded-control border-2 p-2.5 text-left transition-transform hover:-translate-y-0.5 ${
+                      selected
+                        ? "border-accent bg-[#FFF7F2] shadow-hard-xs"
+                        : "border-hair bg-card hover:border-line"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-display text-xs font-bold text-ink">
+                        {item.name}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase ${
+                          item.ready
+                            ? "border-ok-fg/30 bg-ok-bg text-ok-fg"
+                            : "border-hair bg-bg-2 text-muted"
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    </div>
+                    <p className="mt-1 truncate text-[11px] text-muted">{item.detail}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Direct API / Local Ollama Config Drawer */}
+          {showApiConfig && (
+            <div className="space-y-3 rounded-control border-2 border-line bg-bg p-4 shadow-hard-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink">
+                  Direct Multimodal API / Local Ollama (Optional — 3–8s)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenaiBaseUrlInput("http://127.0.0.1:11434/v1");
+                      setOpenaiModelInput("qwen2.5vl:7b");
+                    }}
+                    className="rounded border border-hair bg-card px-2 py-0.5 font-mono text-[10px] font-bold text-ink hover:border-line"
+                  >
+                    Ollama ($0 Local)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenaiBaseUrlInput("http://127.0.0.1:1234/v1");
+                      setOpenaiModelInput("qwen2.5-vl-7b-instruct");
+                    }}
+                    className="rounded border border-hair bg-card px-2 py-0.5 font-mono text-[10px] font-bold text-ink hover:border-line"
+                  >
+                    LM Studio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenaiBaseUrlInput("https://openrouter.ai/api/v1");
+                      setOpenaiModelInput("google/gemini-2.5-flash");
+                    }}
+                    className="rounded border border-hair bg-card px-2 py-0.5 font-mono text-[10px] font-bold text-ink hover:border-line"
+                  >
+                    OpenRouter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenaiBaseUrlInput("https://api.openai.com/v1");
+                      setOpenaiModelInput("gpt-4.1-mini");
+                    }}
+                    className="rounded border border-hair bg-card px-2 py-0.5 font-mono text-[10px] font-bold text-ink hover:border-line"
+                  >
+                    OpenAI
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-3">
+                {/* Gemini API */}
+                <div className="space-y-1.5 rounded-control border border-hair bg-card p-3">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-display text-xs font-bold text-ink">Gemini API</span>
+                    {workerStatus.config.directApi.hasGeminiApiKey && (
+                      <span className="font-mono text-[10px] font-bold text-ok-fg">Key saved ✓</span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={geminiKeyInput}
+                    onChange={(e) => setGeminiKeyInput(e.target.value)}
+                    placeholder={
+                      workerStatus.config.directApi.hasGeminiApiKey
+                        ? "Leave blank to keep key"
+                        : "AIza..."
+                    }
+                    className="w-full rounded-control border border-hair bg-bg px-2.5 py-1.5 font-mono text-[11px] text-ink"
+                  />
+                  <input
+                    type="text"
+                    value={geminiModelInput}
+                    onChange={(e) => setGeminiModelInput(e.target.value)}
+                    placeholder="gemini-2.5-flash"
+                    className="w-full rounded-control border border-hair bg-bg px-2.5 py-1.5 font-mono text-[11px] text-ink"
+                  />
+                  <div className="flex gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleTestWorker("gemini_api")}
+                      className="btn-secondary min-h-[28px] flex-1 px-2 text-[11px]"
+                    >
+                      Test
+                    </button>
+                    {workerStatus.config.directApi.hasGeminiApiKey && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void applyWorkerPatch(
+                            { directApi: { clearGeminiApiKey: true } },
+                            "Gemini key cleared",
+                          )
+                        }
+                        className="rounded-control border border-hair bg-bg-2 px-2 py-1 text-[11px] font-bold text-muted hover:text-danger-fg"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* OpenAI / OpenRouter / Ollama */}
+                <div className="space-y-1.5 rounded-control border border-hair bg-card p-3">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-display text-xs font-bold text-ink">
+                      OpenAI / Ollama
+                    </span>
+                    {workerStatus.config.directApi.hasOpenaiApiKey && (
+                      <span className="font-mono text-[10px] font-bold text-ok-fg">Key saved ✓</span>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={openaiBaseUrlInput}
+                    onChange={(e) => setOpenaiBaseUrlInput(e.target.value)}
+                    placeholder="https://openrouter.ai/api/v1"
+                    className="w-full rounded-control border border-hair bg-bg px-2.5 py-1.5 font-mono text-[11px] text-ink"
+                  />
+                  <input
+                    type="password"
+                    value={openaiKeyInput}
+                    onChange={(e) => setOpenaiKeyInput(e.target.value)}
+                    placeholder="API key (blank for Ollama)"
+                    className="w-full rounded-control border border-hair bg-bg px-2.5 py-1.5 font-mono text-[11px] text-ink"
+                  />
+                  <input
+                    type="text"
+                    value={openaiModelInput}
+                    onChange={(e) => setOpenaiModelInput(e.target.value)}
+                    placeholder="google/gemini-2.5-flash"
+                    className="w-full rounded-control border border-hair bg-bg px-2.5 py-1.5 font-mono text-[11px] text-ink"
+                  />
+                  <div className="flex gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleTestWorker("openai_compatible")}
+                      className="btn-secondary min-h-[28px] flex-1 px-2 text-[11px]"
+                    >
+                      Test
+                    </button>
+                    {workerStatus.config.directApi.hasOpenaiApiKey && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void applyWorkerPatch(
+                            { directApi: { clearOpenaiApiKey: true } },
+                            "API key cleared",
+                          )
+                        }
+                        className="rounded-control border border-hair bg-bg-2 px-2 py-1 text-[11px] font-bold text-muted hover:text-danger-fg"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Anthropic API */}
+                <div className="space-y-1.5 rounded-control border border-hair bg-card p-3">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-display text-xs font-bold text-ink">Anthropic API</span>
+                    {workerStatus.config.directApi.hasAnthropicApiKey && (
+                      <span className="font-mono text-[10px] font-bold text-ok-fg">Key saved ✓</span>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={anthropicKeyInput}
+                    onChange={(e) => setAnthropicKeyInput(e.target.value)}
+                    placeholder={
+                      workerStatus.config.directApi.hasAnthropicApiKey
+                        ? "Leave blank to keep key"
+                        : "sk-ant-..."
+                    }
+                    className="w-full rounded-control border border-hair bg-bg px-2.5 py-1.5 font-mono text-[11px] text-ink"
+                  />
+                  <input
+                    type="text"
+                    value={anthropicModelInput}
+                    onChange={(e) => setAnthropicModelInput(e.target.value)}
+                    placeholder="claude-haiku-4-5"
+                    className="w-full rounded-control border border-hair bg-bg px-2.5 py-1.5 font-mono text-[11px] text-ink"
+                  />
+                  <div className="flex gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleTestWorker("anthropic_api")}
+                      className="btn-secondary min-h-[28px] flex-1 px-2 text-[11px]"
+                    >
+                      Test
+                    </button>
+                    {workerStatus.config.directApi.hasAnthropicApiKey && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void applyWorkerPatch(
+                            { directApi: { clearAnthropicApiKey: true } },
+                            "Anthropic key cleared",
+                          )
+                        }
+                        className="rounded-control border border-hair bg-bg-2 px-2 py-1 text-[11px] font-bold text-muted hover:text-danger-fg"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={savingWorker}
+                  onClick={() => {
+                    void applyWorkerPatch(
+                      {
+                        directApi: {
+                          ...(geminiKeyInput.trim() ? { geminiApiKey: geminiKeyInput.trim() } : {}),
+                          geminiModel: geminiModelInput.trim(),
+                          ...(anthropicKeyInput.trim()
+                            ? { anthropicApiKey: anthropicKeyInput.trim() }
+                            : {}),
+                          anthropicModel: anthropicModelInput.trim(),
+                          openaiBaseUrl: openaiBaseUrlInput.trim(),
+                          ...(openaiKeyInput.trim() ? { openaiApiKey: openaiKeyInput.trim() } : {}),
+                          openaiModel: openaiModelInput.trim(),
+                        },
+                      },
+                      "Provider API settings saved",
+                    );
+                    setGeminiKeyInput("");
+                    setAnthropicKeyInput("");
+                    setOpenaiKeyInput("");
+                  }}
+                  className="btn-primary min-h-[34px] px-4 text-xs"
+                >
+                  Save Provider Settings
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Google Flow Status Bar */}
       <section className="card space-y-2 px-5 py-3.5">

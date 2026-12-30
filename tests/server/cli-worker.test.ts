@@ -12,12 +12,15 @@ import {
   DEFAULT_SCENE_SLOTS,
 } from "@open-etsy-studio/core";
 import {
+  autoHealDraft,
   buildCombinedCopyAndPromptsPrompt,
+  buildProviderInvocation,
   buildSpawnPlan,
   createCliWorkerService,
   createStudioApp,
   fenceSupplierData,
   parseCliJsonOutput,
+  resolveAgyModelForSpeed,
   sanitizeUntrusted,
   StudioSseBus,
   type CliCommandExecutor,
@@ -373,5 +376,166 @@ describe("cli-worker-service & worker HTTP routes", () => {
     };
     expect(savedPrompts.analysis?.productType).toBe("Solid oak bench");
     expect(savedPrompts.prompts?.[0]?.referenceImageId).toBe(secondImageId);
+  });
+
+  it("autoHealDraft cleans tags, removes filler/attribution, and appends missing policy footer", () => {
+    const healed = autoHealDraft(
+      {
+        title: "Best Solid Oak Entryway Bench | Nordic Wood Hallway Seat ★ $99",
+        description:
+          "Welcome to our shop! According to supplier specifications, solid oak bench 120 cm wide.",
+        category: "Home & Living > Furniture > Benches",
+        tags: [
+          "Oak & Wood Bench",
+          "oak and wood bench",
+          "Benches",
+          "solid oak seat",
+          "way too long tag phrase exceeding twenty chars",
+        ],
+      },
+      { policyFooter: "Made to order. Ships within 5-7 business days." }
+    );
+    expect(healed.title).not.toContain("|");
+    expect(healed.title).not.toContain("★");
+    expect(healed.title).not.toContain("$");
+    expect(healed.title.toLowerCase()).not.toMatch(/^best /);
+    expect(healed.tags).toEqual(["Oak and Wood Bench", "solid oak seat"]);
+    expect(healed.description.toLowerCase()).not.toContain("welcome to our shop");
+    expect(healed.description.toLowerCase()).not.toContain("according to supplier specifications");
+    expect(healed.description).toContain("Made to order. Ships within 5-7 business days.");
+    expect(healed.healedActions.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("buildProviderInvocation builds sandboxed args for agy, claude, codex, gemini, and opencode", () => {
+    expect(resolveAgyModelForSpeed("fast")).toBe("Gemini Helium (Low)");
+
+    const agyInv = buildProviderInvocation("agy", "Do it", "/tmp/job", "Gemini Helium (Low)");
+    expect(agyInv.command).toBe("agy");
+    expect(agyInv.args).toContain("--model");
+    expect(agyInv.args).toContain("Gemini Helium (Low)");
+
+    const claudeInv = buildProviderInvocation("claude", "Do it", "/tmp/job", "haiku");
+    expect(claudeInv.command).toBe("claude");
+    expect(claudeInv.args).toContain("haiku");
+
+    const codexInv = buildProviderInvocation("codex", "Do it", "/tmp/job", "gpt-4.1-mini", {
+      imagePaths: ["/tmp/job/contact-sheet.jpg", "/tmp/job/detail-sheet.jpg"],
+    });
+    expect(codexInv.command).toBe("codex");
+    expect(codexInv.args).toContain("exec");
+    expect(codexInv.args.filter((a) => a === "--image")).toHaveLength(2);
+
+    const geminiInv = buildProviderInvocation("gemini", "Do it", "/tmp/job", "gemini-2.5-flash");
+    expect(geminiInv.command).toBe("gemini");
+    expect(geminiInv.args).toContain("gemini-2.5-flash");
+
+    const openCodeInv = buildProviderInvocation("opencode", "Do it", "/tmp/job", "openai/gpt-4.1-mini");
+    expect(openCodeInv.command).toBe("opencode");
+    expect(openCodeInv.args[0]).toBe("run");
+  });
+
+  it("masks API keys in GET /api/worker/status and fails over from broken Direct API to CLI", async () => {
+    const saveRes = await ctx.app.request("/api/worker/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled: true,
+        mode: "gemini_api",
+        speedProfile: "fast",
+        imageScanMode: "adaptive_plus_detail",
+        directApi: { geminiApiKey: "AIza-super-secret-test-key" },
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+    const savedText = await saveRes.text();
+    expect(savedText).not.toContain("AIza-super-secret-test-key");
+    const savedJson = JSON.parse(savedText) as {
+      config: { mode: string; speedProfile: string; directApi: { hasGeminiApiKey: boolean } };
+    };
+    expect(savedJson.config.mode).toBe("gemini_api");
+    expect(savedJson.config.speedProfile).toBe("fast");
+    expect(savedJson.config.directApi.hasGeminiApiKey).toBe(true);
+
+    // Mock Gemini API returning HTTP 429 -> should automatically fail over to mock agy CLI
+    const mockFetch: typeof fetch = async () =>
+      new Response("Quota exceeded", { status: 429 });
+    let cliCalled = false;
+    const mockExecutor: CliCommandExecutor = async () => {
+      cliCalled = true;
+      return {
+        code: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          listing: {
+            title: "Solid Oak Entryway Bench, 120 cm Nordic Wood Hallway Seating for Mudroom",
+            description:
+              "Solid oak entryway bench measuring 120 cm wide with clean Nordic proportions for hallways, mudrooms, or dining tables.\n\nWidth: 120 cm\nMaterial: Solid oak",
+            tags: [
+              "solid oak bench",
+              "entryway bench",
+              "nordic wood bench",
+              "hallway seating",
+              "mudroom bench",
+              "120cm oak bench",
+              "dining table bench",
+              "minimalist bench",
+              "scandinavian seat",
+              "oak hallway bench",
+              "wood entryway seat",
+              "narrow hall bench",
+              "modern oak seat",
+            ],
+            category: "Home & Living > Furniture > Entryway Furniture > Benches",
+            price: null,
+          },
+        }),
+      };
+    };
+
+    const worker = createCliWorkerService({
+      db: ctx.db,
+      assetStore: ctx.assetStore,
+      dataDir,
+      sseBus,
+      flowService: {
+        getStatus: () => {
+          throw new Error("unused");
+        },
+        setBrowserPreference: () => {
+          throw new Error("unused");
+        },
+        launchLogin: () => {
+          throw new Error("unused");
+        },
+        verifyAuth: async () => {
+          throw new Error("unused");
+        },
+        runFlowTasks: () => ({ started: false, taskIds: [] }),
+        cancelTask: () => false,
+        close: () => {},
+      },
+      executor: mockExecutor,
+      fetchImpl: mockFetch,
+    });
+
+    const [task] = enqueueTasks(ctx.db, [
+      { shopId, productId, kind: "copywriting.create" },
+    ]);
+    await worker.runTasks([task!], "http://127.0.0.1:4397");
+
+    expect(cliCalled).toBe(true);
+    const done = getTask(ctx.db, task!.id);
+    expect(done?.status).toBe("completed");
+    expect(done?.stage_log?.some((e) => e.status === "warn" && e.note.includes("Failover"))).toBe(true);
+
+    // Clear test secret and restore auto mode
+    await ctx.app.request("/api/worker/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "auto",
+        directApi: { clearGeminiApiKey: true },
+      }),
+    });
   });
 });
