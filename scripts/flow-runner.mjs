@@ -71,6 +71,8 @@ function parseArgs(argv) {
     slots: [],
     taskId: null,
     taskMap: {},
+    projectMap: {},
+    slotsMap: {},
     browser: null,
     dryRun: false,
     loginOnly: false,
@@ -96,6 +98,30 @@ function parseArgs(argv) {
           }
         } catch {
           throw new Error(`Invalid JSON for --task-map: ${raw}`);
+        }
+      }
+    } else if (a === "--project-map") {
+      const raw = argv[++i];
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            opts.projectMap = parsed;
+          }
+        } catch {
+          throw new Error(`Invalid JSON for --project-map: ${raw}`);
+        }
+      }
+    } else if (a === "--slots-map") {
+      const raw = argv[++i];
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            opts.slotsMap = parsed;
+          }
+        } catch {
+          throw new Error(`Invalid JSON for --slots-map: ${raw}`);
         }
       }
     } else if (a === "--check-auth") opts.checkAuth = true;
@@ -490,13 +516,20 @@ async function launchGenuineLoginBrowser(browserPath, profileDir) {
 async function configureImageDefaults(page, opts) {
   // Open Agent settings (right panel icon — NOT top-bar View settings gear)
   const agentSettingsBtn = page.getByRole("button", { name: /Agent settings/i }).first();
-  if (await agentSettingsBtn.isVisible({ timeout: 8000 }).catch(() => false)) {
+  if (await waitVisible(agentSettingsBtn, 15000)) {
     await agentSettingsBtn.click();
     await page.waitForTimeout(400);
   }
 
+  // Click "Never" so Flow Agent does not pause asking for confirmation before generating
+  const neverBtn = page.getByRole("button", { name: /^Never\b/i }).first();
+  if (await waitVisible(neverBtn, 1500)) {
+    await neverBtn.click().catch(() => {});
+    await page.waitForTimeout(250);
+  }
+
   const imageDefaults = page.getByText(/Image defaults/i).first();
-  if (await imageDefaults.isVisible({ timeout: 4000 }).catch(() => false)) {
+  if (await waitVisible(imageDefaults, 4000)) {
     await imageDefaults.click().catch(() => {});
     await page.waitForTimeout(300);
   }
@@ -547,56 +580,369 @@ async function configureImageDefaults(page, opts) {
     await thinkBtn.click().catch(() => {});
   }
 
-  // Return to prompt panel if Back arrow is shown
-  const backBtn = page.getByRole("button", { name: /back/i }).first();
-  if (await backBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+  // Return all the way from Image defaults -> Agent settings -> Prompt panel (2-level Back stack)
+  for (let i = 0; i < 3; i++) {
+    const backBtn = page.getByRole("button", { name: /^Back$/i }).first();
+    if (!(await waitVisible(backBtn, 1000))) break;
     await backBtn.click().catch(() => {});
+    await page.waitForTimeout(350);
+  }
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.waitForTimeout(250);
+  await waitVisible(locatePromptInput(page), 5000);
+}
+
+async function waitVisible(locator, timeout = 5000) {
+  return locator
+    .waitFor({ state: "visible", timeout })
+    .then(() => true)
+    .catch(() => false);
+}
+
+async function openUploadTrigger(page) {
+  const addIngredientsBtn = page
+    .getByRole("button", { name: /Add ingredients to the prompt box/i })
+    .first();
+  const addMediaMenuBtn = page.getByRole("button", { name: /Add media menu/i }).first();
+
+  // Wait for project editor toolbar to finish hydrating (Playwright isVisible() ignores timeout).
+  await waitVisible(addIngredientsBtn.or(addMediaMenuBtn).first(), 20000);
+
+  if (await addIngredientsBtn.isVisible().catch(() => false)) {
+    await addIngredientsBtn.click();
+    const uploadMediaBtn = page.getByRole("button", { name: /Upload media/i }).first();
+    if (await waitVisible(uploadMediaBtn, 5000)) {
+      return uploadMediaBtn;
+    }
+    await page.keyboard.press("Escape").catch(() => {});
+    await page.waitForTimeout(300);
+  }
+
+  if (await addMediaMenuBtn.isVisible().catch(() => false)) {
+    await addMediaMenuBtn.click();
+    const uploadMenuItem = page.getByRole("menuitem", { name: /Upload/i }).first();
+    if (await waitVisible(uploadMenuItem, 5000)) {
+      return uploadMenuItem;
+    }
+  }
+
+  return null;
+}
+
+async function acceptAgreeIfVisible(page) {
+  const agreeBtn = page.getByRole("button", { name: /I agree/i }).first();
+  if (await agreeBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+    await agreeBtn.click();
+    await page.waitForTimeout(800);
   }
 }
 
-async function tryDownloadFallback(page, state, expectedCount) {
-  if (state.capturedImages.length >= expectedCount) return;
+async function uploadReferenceImages(page, refFiles, productId) {
+  if (refFiles.length === 0) return;
+
+  // Fast path if an input[type="file"] is already mounted
+  const directInput = page.locator('input[type="file"]').first();
+  if ((await directInput.count().catch(() => 0)) > 0) {
+    await directInput.setInputFiles(refFiles);
+    await page.waitForTimeout(1500);
+    await acceptAgreeIfVisible(page);
+    await page.waitForTimeout(1500);
+    console.log(`[flow-runner] [${productId}] Uploaded ${refFiles.length} ref image(s).`);
+    return;
+  }
+
+  const firstTrigger = await openUploadTrigger(page);
+  if (!firstTrigger) {
+    throw new Error("Could not find Flow 'Upload media' or 'Add media menu -> Upload' trigger.");
+  }
+
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser", { timeout: 10000 }),
+    firstTrigger.click(),
+  ]);
+
+  if (chooser.isMultiple()) {
+    await chooser.setFiles(refFiles);
+  } else {
+    await chooser.setFiles(refFiles[0]);
+    await page.waitForTimeout(1200);
+    await acceptAgreeIfVisible(page);
+    for (const filePath of refFiles.slice(1)) {
+      const nextTrigger = await openUploadTrigger(page);
+      if (!nextTrigger) {
+        throw new Error(`Could not reopen Flow upload trigger for ${path.basename(filePath)}.`);
+      }
+      const [nextChooser] = await Promise.all([
+        page.waitForEvent("filechooser", { timeout: 10000 }),
+        nextTrigger.click(),
+      ]);
+      await nextChooser.setFiles(filePath);
+      await page.waitForTimeout(1200);
+      await acceptAgreeIfVisible(page);
+    }
+  }
+
+  await page.waitForTimeout(1500);
+  await acceptAgreeIfVisible(page);
+  await page.waitForTimeout(1500);
+  // Dismiss the "Add ingredients" CDK overlay backdrop if still open after upload
+  for (let i = 0; i < 3; i++) {
+    const backdrop = page.locator(".cdk-overlay-backdrop-showing").first();
+    if (!(await backdrop.isVisible().catch(() => false))) break;
+    await page.keyboard.press("Escape").catch(() => {});
+    await page.waitForTimeout(300);
+    if (await backdrop.isVisible().catch(() => false)) {
+      await backdrop.click({ position: { x: 10, y: 10 }, force: true }).catch(() => {});
+      await page.waitForTimeout(300);
+    }
+  }
+  console.log(`[flow-runner] [${productId}] Uploaded ${refFiles.length} ref image(s).`);
+}
+
+function locatePromptInput(page) {
+  return page
+    .getByRole("textbox", { name: /Describe your goal|What do you want to create/i })
+    .or(page.getByPlaceholder(/What do you want to create|Describe your goal/i))
+    .or(page.locator('[contenteditable="true"]:visible'))
+    .first();
+}
+
+async function fillAndSubmitPrompt(page, text, state) {
+  // Ensure no CDK overlay backdrop intercepts clicks on the prompt box
+  const backdrop = page.locator(".cdk-overlay-backdrop-showing").first();
+  if (await backdrop.isVisible().catch(() => false)) {
+    await page.keyboard.press("Escape").catch(() => {});
+    await page.waitForTimeout(300);
+  }
+  const promptInput = locatePromptInput(page);
+  await promptInput.click({ timeout: 10000 });
+  await page.waitForTimeout(150);
+  await page.keyboard.press("Control+A").catch(() => {});
+  await page.keyboard.press("Backspace").catch(() => {});
+  await page.keyboard.insertText(text);
+  await page.waitForTimeout(250);
+
+  const currentText = (await promptInput.innerText().catch(() => "")).trim();
+  if (!currentText) {
+    await promptInput.fill(text);
+  }
+  await page.waitForTimeout(400);
+
+  if (state) {
+    const existingSrcs = await page
+      .evaluate(() =>
+        [...document.querySelectorAll("img")].map((img) => img.src).filter(Boolean)
+      )
+      .catch(() => []);
+    for (const src of existingSrcs) state.seenUrls.add(src);
+    if (state.initialDownloadButtons == null) {
+      state.initialDownloadButtons = await page
+        .getByRole("button", { name: /Download/i })
+        .count()
+        .catch(() => 0);
+    }
+    if (state.initialGeneratedCount == null) {
+      state.initialGeneratedCount = await page
+        .locator('button[aria-label="Reuse prompt"]')
+        .count()
+        .catch(() => 0);
+    }
+    state.promptSubmitted = true;
+  }
+
+  const startBtn = page.getByRole("button", { name: /Start generation/i }).first();
+  if (await startBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const disabled = await startBtn.isDisabled().catch(() => false);
+      if (!disabled) break;
+      await page.waitForTimeout(200);
+    }
+    await startBtn.click({ timeout: 5000 });
+  } else {
+    await page.keyboard.press("Enter");
+  }
+}
+
+async function extractGeneratedTilesLightbox(page, state, bundle, expectedCount) {
+  await page.waitForTimeout(800);
+
+  const pageData = await page.evaluate(() => {
+    const reuseBtns = [...document.querySelectorAll('button[aria-label="Reuse prompt"]')];
+    const genTiles = reuseBtns.map((btn, genIdx) => {
+      let card = btn.parentElement;
+      for (let k = 0; k < 6 && card; k++) {
+        if (card.querySelector("img")) break;
+        card = card.parentElement;
+      }
+      const img = card ? card.querySelector("img") : null;
+      const cardBtns = card ? [...card.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") || "") : [];
+      const cardLabel = cardBtns.find((l) => l && !/favourite|reuse prompt|download|more options|animate/i.test(l)) || "";
+      return {
+        genIdx,
+        imgSrc: img ? img.src : "",
+        imgSrcPrefix: img ? img.src.slice(0, 80) : "",
+        cardLabel,
+      };
+    });
+
+    const chatAltByPrefix = {};
+    for (const img of document.querySelectorAll("img")) {
+      const alt = (img.getAttribute("alt") || "").trim();
+      if (!alt) continue;
+      if (/^Tile displaying a user's image$/i.test(alt)) continue;
+      if (/^Uploaded Image/i.test(alt)) continue;
+      const prefix = (img.src || "").slice(0, 80);
+      if (prefix && !chatAltByPrefix[prefix]) {
+        chatAltByPrefix[prefix] = alt;
+      }
+    }
+
+    return { genTiles, chatAltByPrefix };
+  });
+
+  const tiles = pageData.genTiles.map((t) => ({
+    ...t,
+    chatAlt: pageData.chatAltByPrefix[t.imgSrcPrefix] || "",
+  }));
 
   console.log(
-    `[flow-runner] Passive capture got ${state.capturedImages.length}/${expectedCount} — attempting Download menu (1K Original size) fallback...`
+    `[flow-runner] Found ${tiles.length} generated tile(s) (with "Reuse prompt") — matching to ${bundle.prompts.length} target slot(s)...`
   );
+  if (tiles.length === 0) return;
 
-  const downloadButtons = page.getByRole("button", { name: /Download/i });
-  const btnCount = await downloadButtons.count().catch(() => 0);
+  // Score each (tile, slot) pair by [label] bracket match + word overlap with prompt/label
+  const tokenize = (s) =>
+    new Set(
+      (s || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .split(" ")
+        .filter((w) => w.length >= 4)
+    );
 
-  for (let i = 0; i < btnCount && state.capturedImages.length < expectedCount; i++) {
+  const slotTokens = bundle.prompts.map((p) => ({
+    id: p.id,
+    label: p.label || "",
+    labelLower: (p.label || "").toLowerCase(),
+    promptLower: (p.prompt || "").slice(0, 120).toLowerCase(),
+    tokens: tokenize(`${p.label || ""} ${(p.prompt || "").slice(0, 220)}`),
+  }));
+
+  const pairs = [];
+  for (let ti = 0; ti < tiles.length; ti++) {
+    const tile = tiles[ti];
+    const haystack = `${tile.chatAlt} ${tile.cardLabel}`.toLowerCase();
+    const tTokens = tokenize(`${tile.chatAlt} ${tile.cardLabel}`);
+    for (let si = 0; si < slotTokens.length; si++) {
+      const slot = slotTokens[si];
+      let score = 0;
+      if (slot.labelLower && haystack.includes(slot.labelLower)) score += 100;
+      const labelShort = slot.labelLower.split("(")[0].trim();
+      if (labelShort && labelShort.length >= 4 && haystack.includes(labelShort)) score += 50;
+      if (slot.promptLower.length >= 25 && haystack.includes(slot.promptLower.slice(0, 40))) score += 80;
+      for (const w of tTokens) {
+        if (slot.tokens.has(w)) score += 1;
+      }
+      pairs.push({ ti, si, score });
+    }
+  }
+  pairs.sort((a, b) => b.score - a.score);
+
+  const usedTiles = new Set();
+  const usedSlots = new Set();
+  const assignments = [];
+
+  for (const p of pairs) {
+    if (p.score <= 0) break;
+    if (usedTiles.has(p.ti) || usedSlots.has(p.si)) continue;
+    usedTiles.add(p.ti);
+    usedSlots.add(p.si);
+    assignments.push({ tile: tiles[p.ti], slot: bundle.prompts[p.si], score: p.score });
+  }
+
+  // Fallback for any remaining unassigned slots/tiles in order
+  for (let ti = 0; ti < tiles.length && assignments.length < expectedCount; ti++) {
+    if (usedTiles.has(ti)) continue;
+    const nextSi = bundle.prompts.findIndex((_, si) => !usedSlots.has(si));
+    if (nextSi === -1) break;
+    usedTiles.add(ti);
+    usedSlots.add(nextSi);
+    assignments.push({ tile: tiles[ti], slot: bundle.prompts[nextSi], score: 0 });
+  }
+
+  for (const { tile, slot, score } of assignments.slice(0, expectedCount)) {
+    state.currentSlotId = slot.id;
+    state.currentSlotLabel = slot.label;
+    state.currentSlotPrompt = slot.prompt;
+    const beforeCount = state.capturedImages.length;
+
+    console.log(
+      `[flow-runner] Extracting tile #${tile.genIdx + 1} (${tile.cardLabel || "untitled"}) -> slot ${slot.id} (score=${score})`
+    );
+
     try {
-      const btn = downloadButtons.nth(i);
-      if (!(await btn.isVisible().catch(() => false))) continue;
-
-      const downloadPromise = page.waitForEvent("download", { timeout: 6000 }).catch(() => null);
-      await btn.click({ timeout: 3000 }).catch(() => {});
-      await page.waitForTimeout(350);
-
-      // Look for "1K Original size" / "Original" menu item if a popover menu opened
-      const menuItem = page
-        .getByRole("menuitem", { name: /1K\s*Original|Original\s*size|Original/i })
-        .or(page.getByText(/1K\s*Original\s*size|Original\s*size/i))
+      const tileImg = page
+        .locator('button[aria-label="Reuse prompt"]')
+        .nth(tile.genIdx)
+        .locator("xpath=ancestor::*[.//img][1]//img")
         .first();
-      if (await menuItem.isVisible({ timeout: 1500 }).catch(() => false)) {
-        await menuItem.click({ timeout: 3000 }).catch(() => {});
+      await tileImg.scrollIntoViewIfNeeded().catch(() => {});
+      await tileImg.click({ timeout: 5000 });
+
+      // Wait up to 6s for lightbox full-res 1K JPEG passive response capture
+      const deadline = Date.now() + 6000;
+      while (state.capturedImages.length === beforeCount && Date.now() < deadline) {
+        await page.waitForTimeout(300);
       }
 
-      const download = await downloadPromise;
-      if (download) {
-        const tmpFile = path.join(state.outDir, `dl-tmp-${Date.now()}-${i}.bin`);
-        await download.saveAs(tmpFile);
-        if (fs.existsSync(tmpFile)) {
-          const buf = fs.readFileSync(tmpFile);
-          fs.unlinkSync(tmpFile);
-          const suggested = download.suggestedFilename() || "";
-          const ext = suggested.toLowerCase().endsWith(".png") ? "png" : "jpg";
-          state.recordBuffer(buf, ext, `download:${suggested || i}`);
+      // Fallback: visible "Download media" button inside the lightbox
+      if (state.capturedImages.length === beforeCount) {
+        const dlBtn = page.getByRole("button", { name: /Download media/i }).first();
+        if (await waitVisible(dlBtn, 2500)) {
+          const dlPromise = page.waitForEvent("download", { timeout: 8000 }).catch(() => null);
+          await dlBtn.click({ timeout: 3000 }).catch(() => {});
+          await page.waitForTimeout(350);
+          const menuItem = page
+            .getByRole("menuitem", { name: /1K\s*Original|Original\s*size|Original/i })
+            .or(page.getByText(/1K\s*Original\s*size|Original\s*size/i))
+            .first();
+          if (await waitVisible(menuItem, 1200)) {
+            await menuItem.click({ timeout: 2500 }).catch(() => {});
+          }
+          const dl = await dlPromise;
+          if (dl) {
+            const tmpFile = path.join(state.outDir, `dl-lb-${Date.now()}-${tile.genIdx}.bin`);
+            await dl.saveAs(tmpFile);
+            if (fs.existsSync(tmpFile)) {
+              const buf = fs.readFileSync(tmpFile);
+              fs.unlinkSync(tmpFile);
+              const lower = (dl.suggestedFilename() || "").toLowerCase();
+              const ext = lower.endsWith(".png") ? "png" : lower.endsWith(".webp") ? "webp" : "jpg";
+              state.recordBuffer(buf, ext, `lightbox-dl:${dl.suggestedFilename() || tile.genIdx}`);
+            }
+          }
         }
       }
-      await page.waitForTimeout(400);
-    } catch {
-      // Ignore individual card download failures.
+    } catch (err) {
+      console.warn(
+        `[flow-runner] Tile #${tile.genIdx + 1} extraction failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      const backBtn = page
+        .getByRole("button", { name: /Back button to go to previous page/i })
+        .first();
+      if (await waitVisible(backBtn, 2000)) {
+        await backBtn.click().catch(() => {});
+      } else if (page.url().includes("/edit/")) {
+        await page.goBack({ waitUntil: "domcontentloaded" }).catch(() => {});
+      }
+      await page
+        .locator('button[aria-label="Reuse prompt"]')
+        .first()
+        .waitFor({ state: "attached", timeout: 6000 })
+        .catch(() => {});
+      await page.waitForTimeout(350);
     }
   }
 }
@@ -604,6 +950,9 @@ async function tryDownloadFallback(page, state, expectedCount) {
 async function waitForImagesWithCancel(page, state, targetCount, maxWaitMs, opts, taskId) {
   const start = Date.now();
   let lastPoll = 0;
+  let stableNewTilesSince = 0;
+  state.autoConfirmed = Boolean(state.autoConfirmed);
+
   while (state.capturedImages.length < targetCount && Date.now() - start < maxWaitMs) {
     if (taskId && Date.now() - lastPoll >= CANCEL_POLL_INTERVAL_MS) {
       lastPoll = Date.now();
@@ -611,9 +960,70 @@ async function waitForImagesWithCancel(page, state, targetCount, maxWaitMs, opts
         return { cancelled: true };
       }
     }
-    await page.waitForTimeout(1500);
+
+    const currentGenCount = await page
+      .locator('button[aria-label="Reuse prompt"]')
+      .count()
+      .catch(() => 0);
+    const newGenCount = Math.max(0, currentGenCount - (state.initialGeneratedCount || 0));
+
+    if (newGenCount >= targetCount) {
+      if (stableNewTilesSince === 0) {
+        stableNewTilesSince = Date.now();
+      } else if (Date.now() - stableNewTilesSince >= 6000) {
+        console.log(
+          `[flow-runner] Detected ${newGenCount} generated tile(s) (target ${targetCount}) — extracting full-res 1K images...`
+        );
+        break;
+      }
+    } else {
+      stableNewTilesSince = 0;
+      if (
+        !state.autoConfirmed &&
+        Date.now() - start >= 15000 &&
+        newGenCount === 0 &&
+        state.capturedImages.length === 0
+      ) {
+        const goodRespVisible = await page
+          .getByRole("button", { name: /Good response/i })
+          .first()
+          .isVisible()
+          .catch(() => false);
+        const stopBtnVisible = await page
+          .getByRole("button", { name: /Stop/i })
+          .first()
+          .isVisible()
+          .catch(() => false);
+        if (goodRespVisible && !stopBtnVisible) {
+          state.autoConfirmed = true;
+          console.log("[flow-runner] Flow asked a clarifying question — auto-confirming generation...");
+          try {
+            await fillAndSubmitPrompt(
+              page,
+              `Use all uploaded images together (Uploaded Image 1 is the primary reference photo). Do not ask any questions — immediately generate all ${targetCount} standalone full-frame Etsy listing images now.`,
+              state
+            );
+          } catch (err) {
+            console.warn(
+              `[flow-runner] Auto-confirm failed: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        }
+      }
+    }
+
+    await page.waitForTimeout(2000);
   }
   return { cancelled: false };
+}
+
+function buildFlowExecutionPrompt(basePrompt, refCount, expectedCount) {
+  const header = [
+    `EXECUTION DIRECTIVE (MANDATORY): Use ALL ${refCount} attached uploaded project image(s) together as product references — Uploaded Image 1 is the primary hero reference photo and the remaining uploaded images provide additional angles, details, and dimensions.`,
+    `Do NOT ask any clarifying questions, do NOT ask which image to use, and do NOT ask for plan confirmation. Immediately generate all ${expectedCount} standalone full-frame images now.`,
+    "",
+  ].join("\n");
+  return `${header}${basePrompt}`;
 }
 
 function buildTopUpPrompt(missingPrompts) {
@@ -655,7 +1065,7 @@ function makeEmptyResult(productId, taskId, status, error, durationSec = 0) {
 async function runProductInTab(context, existingPage, productId, opts) {
   const startedAt = Date.now();
   const taskId = opts.taskMap[productId] || null;
-  const onlySlots = opts.products.length === 1 ? opts.slots : [];
+  const onlySlots = opts.slotsMap[productId] || (opts.products.length === 1 ? opts.slots : []);
 
   let bundle = null;
   let page = existingPage || null;
@@ -676,11 +1086,26 @@ async function runProductInTab(context, existingPage, productId, opts) {
     const outDir = path.join(bundle.tmpDir, "out");
     fs.mkdirSync(outDir, { recursive: true });
 
+    const initialRefHashes = new Set();
+    for (const refPath of bundle.refFiles) {
+      try {
+        initialRefHashes.add(sha256(fs.readFileSync(refPath)));
+      } catch {
+        // ignore unreadable ref file
+      }
+    }
+
     const state = {
       outDir,
+      promptSubmitted: false,
+      initialDownloadButtons: null,
+      initialGeneratedCount: null,
+      currentSlotId: null,
+      currentSlotLabel: null,
+      currentSlotPrompt: null,
       capturedImages: [],
       seenUrls: new Set(),
-      seenHashes: new Set(),
+      seenHashes: initialRefHashes,
       recordBuffer(buf, ext, sourceLabel) {
         if (!buf || buf.length < MIN_FULL_RES_BYTES) return false;
         const hash = sha256(buf);
@@ -691,9 +1116,17 @@ async function runProductInTab(context, existingPage, productId, opts) {
           `flow-${String(this.capturedImages.length + 1).padStart(2, "0")}.${ext}`
         );
         fs.writeFileSync(filePath, buf);
-        this.capturedImages.push({ filePath, source: sourceLabel, bytes: buf.length, hash });
+        this.capturedImages.push({
+          filePath,
+          source: sourceLabel,
+          bytes: buf.length,
+          hash,
+          slotId: this.currentSlotId || null,
+          slotLabel: this.currentSlotLabel || null,
+          slotPrompt: this.currentSlotPrompt || null,
+        });
         console.log(
-          `[flow-runner] [${productId}] Captured image #${this.capturedImages.length} (${Math.round(buf.length / 1024)} KB, ${ext})`
+          `[flow-runner] [${productId}] Captured image #${this.capturedImages.length} (${Math.round(buf.length / 1024)} KB, ${ext}, slot=${this.currentSlotId || "auto"})`
         );
         return true;
       },
@@ -708,7 +1141,13 @@ async function runProductInTab(context, existingPage, productId, opts) {
         const url = res.url();
         const ct = (res.headers()["content-type"] || "").toLowerCase();
         if (!ct.startsWith("image/jpeg") && !ct.startsWith("image/png")) return;
-        if (!url.includes("flow-content.google") && !url.includes("flow.google.com/asb/")) return;
+        if (!state.promptSubmitted) return;
+        const isPrimaryFlowHost =
+          url.includes("flow-content.google") || url.includes("flow.google.com/asb/");
+        const isPostSubmitCdn =
+          state.promptSubmitted &&
+          (url.includes("storage.googleapis.com") || url.includes("lh3.googleusercontent.com"));
+        if (!isPrimaryFlowHost && !isPostSubmitCdn) return;
         if (url.includes("=s512")) return;
         if (state.seenUrls.has(url)) return;
         const body = await res.body();
@@ -721,163 +1160,194 @@ async function runProductInTab(context, existingPage, productId, opts) {
       }
     });
 
-    if (!page.url().includes("flow.google.com")) {
-      await page.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
-      const auth = await checkAuthenticatedFast(page, AUTH_CHECK_TIMEOUT_MS);
-      if (!auth.ok) {
+    const harvestProjectUrl = opts.projectMap[productId] || null;
+    if (harvestProjectUrl) {
+      projectUrl = harvestProjectUrl;
+      console.log(`[flow-runner] [${productId}] Fast-harvest mode -> ${harvestProjectUrl}`);
+      await page.goto(harvestProjectUrl, { waitUntil: "domcontentloaded", timeout: 45000 });
+      await page.waitForTimeout(4500);
+      const refSrcs = await page
+        .evaluate(() => {
+          const urls = [];
+          for (const img of document.querySelectorAll("img")) {
+            let card = img.parentElement;
+            let hasReuse = false;
+            for (let k = 0; k < 6 && card; k++) {
+              if (card.querySelector('button[aria-label="Reuse prompt"]')) {
+                hasReuse = true;
+                break;
+              }
+              card = card.parentElement;
+            }
+            if (!hasReuse && img.src) urls.push(img.src);
+          }
+          return urls;
+        })
+        .catch(() => []);
+      for (const u of refSrcs) state.seenUrls.add(u);
+      state.promptSubmitted = true;
+      await extractGeneratedTilesLightbox(page, state, bundle, expectedCount);
+    } else {
+      if (!page.url().includes("flow.google.com")) {
+        await page.goto("https://flow.google.com/", { waitUntil: "domcontentloaded", timeout: 45000 });
+        const auth = await checkAuthenticatedFast(page, AUTH_CHECK_TIMEOUT_MS);
+        if (!auth.ok) {
+          return {
+            ...makeEmptyResult(
+              productId,
+              taskId,
+              "auth_required",
+              auth.reason,
+              Math.round((Date.now() - startedAt) / 1000)
+            ),
+            expectedCount,
+          };
+        }
+      }
+
+      // 1. Go to Projects -> + New project
+      const projectsTab = page.getByRole("tab", { name: /Projects/i }).first();
+      if (await projectsTab.isVisible({ timeout: 5000 }).catch(() => false)) {
+        await projectsTab.click();
+        await page.waitForTimeout(500);
+      }
+      const newProjBtn = page.getByRole("button", { name: /New project/i }).first();
+      try {
+        await newProjBtn.click({ timeout: 15000 });
+        await page.waitForURL(/\/project\//, { timeout: 20000 });
+        projectUrl = page.url();
+      } catch (err) {
         return {
           ...makeEmptyResult(
             productId,
             taskId,
-            "auth_required",
-            auth.reason,
+            "ui_drift",
+            `Could not create Flow project (UI changed?): ${err instanceof Error ? err.message : String(err)}`,
             Math.round((Date.now() - startedAt) / 1000)
           ),
           expectedCount,
         };
       }
-    }
+      console.log(`[flow-runner] [${productId}] Created project: ${projectUrl}`);
 
-    // 1. Go to Projects -> + New project
-    const projectsTab = page.getByRole("tab", { name: /Projects/i }).first();
-    if (await projectsTab.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await projectsTab.click();
-      await page.waitForTimeout(500);
-    }
-    const newProjBtn = page.getByRole("button", { name: /New project/i }).first();
-    try {
-      await newProjBtn.click({ timeout: 15000 });
-      await page.waitForURL(/\/project\//, { timeout: 20000 });
-      projectUrl = page.url();
-    } catch (err) {
-      return {
-        ...makeEmptyResult(
-          productId,
-          taskId,
-          "ui_drift",
-          `Could not create Flow project (UI changed?): ${err instanceof Error ? err.message : String(err)}`,
-          Math.round((Date.now() - startedAt) / 1000)
-        ),
-        expectedCount,
-      };
-    }
-    console.log(`[flow-runner] [${productId}] Created project: ${projectUrl}`);
+      // 2. Apply Image defaults
+      await configureImageDefaults(page, opts);
+      console.log(
+        `[flow-runner] [${productId}] Defaults: ${opts.model} · ${opts.ratio} · x${opts.outputs} · ${opts.resolution} · ${opts.thinking}`
+      );
 
-    // 2. Apply Image defaults
-    await configureImageDefaults(page, opts);
-    console.log(
-      `[flow-runner] [${productId}] Defaults: ${opts.model} · ${opts.ratio} · x${opts.outputs} · ${opts.resolution} · ${opts.thinking}`
-    );
-
-    // 3. Upload ALL reference images in one shot
-    if (bundle.refFiles.length > 0) {
-      const fileInput = page.locator('input[type="file"]').first();
-      await fileInput.setInputFiles(bundle.refFiles);
-      await page.waitForTimeout(1000);
-
-      const agreeBtn = page.getByRole("button", { name: /I agree/i }).first();
-      if (await agreeBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-        await agreeBtn.click();
-        await page.waitForTimeout(800);
-      }
-      console.log(`[flow-runner] [${productId}] Uploaded ${bundle.refFiles.length} ref image(s).`);
-    }
-
-    if (await isTaskCancelled(opts.server, taskId)) {
-      return {
-        ...makeEmptyResult(productId, taskId, "cancelled", "Cancelled before prompt submission."),
-        projectUrl,
-        expectedCount,
-        durationSec: Math.round((Date.now() - startedAt) / 1000),
-      };
-    }
-
-    // 4. Submit all-in-one prompt
-    const promptInput = page
-      .getByPlaceholder(/What do you want to create/i)
-      .or(page.locator("textarea, [contenteditable='true']").last());
-    try {
-      await promptInput.click({ timeout: 10000 });
-      await promptInput.fill(bundle.allInOnePrompt);
-      await page.waitForTimeout(300);
-      await page.keyboard.press("Enter");
-    } catch (err) {
-      return {
-        ...makeEmptyResult(
-          productId,
-          taskId,
-          "ui_drift",
-          `Could not submit prompt (UI changed?): ${err instanceof Error ? err.message : String(err)}`,
-          Math.round((Date.now() - startedAt) / 1000)
-        ),
-        projectUrl,
-        expectedCount,
-      };
-    }
-    console.log(`[flow-runner] [${productId}] Submitted prompt — waiting for ${expectedCount} scene(s)...`);
-
-    // 5. Passive CDN capture wait with cooperative cancellation
-    const wait1 = await waitForImagesWithCancel(
-      page,
-      state,
-      expectedCount,
-      opts.timeoutSec * 1000,
-      opts,
-      taskId
-    );
-    if (wait1.cancelled) {
-      return {
-        ...makeEmptyResult(productId, taskId, "cancelled", "Task cancelled by user."),
-        projectUrl,
-        capturedCount: state.capturedImages.length,
-        expectedCount,
-        durationSec: Math.round((Date.now() - startedAt) / 1000),
-      };
-    }
-
-    // 6. Download menu fallback (1K Original size) if passive capture is short
-    if (state.capturedImages.length < expectedCount) {
-      await tryDownloadFallback(page, state, expectedCount);
-    }
-
-    // 7. 5/5 Auto Top-Up (1 retry) if we captured some but not all expected slots
-    if (state.capturedImages.length > 0 && state.capturedImages.length < expectedCount) {
-      const missingPrompts = bundle.prompts.slice(state.capturedImages.length);
-      if (missingPrompts.length > 0 && !(await isTaskCancelled(opts.server, taskId))) {
-        console.log(
-          `[flow-runner] [${productId}] Auto top-up: requesting ${missingPrompts.length} missing slot(s): ${missingPrompts.map((p) => p.label).join(", ")}`
-        );
+      // 3. Upload ALL reference images in one shot
+      if (bundle.refFiles.length > 0) {
         try {
-          await promptInput.click({ timeout: 5000 });
-          await promptInput.fill(buildTopUpPrompt(missingPrompts));
-          await page.waitForTimeout(300);
-          await page.keyboard.press("Enter");
-
-          const wait2 = await waitForImagesWithCancel(
-            page,
-            state,
-            expectedCount,
-            TOP_UP_TIMEOUT_MS,
-            opts,
-            taskId
-          );
-          if (wait2.cancelled) {
-            return {
-              ...makeEmptyResult(productId, taskId, "cancelled", "Task cancelled during top-up."),
-              projectUrl,
-              capturedCount: state.capturedImages.length,
-              expectedCount,
-              durationSec: Math.round((Date.now() - startedAt) / 1000),
-            };
-          }
-
-          if (state.capturedImages.length < expectedCount) {
-            await tryDownloadFallback(page, state, expectedCount);
-          }
+          await uploadReferenceImages(page, bundle.refFiles, productId);
         } catch (err) {
-          console.warn(
-            `[flow-runner] [${productId}] Top-up retry skipped: ${err instanceof Error ? err.message : String(err)}`
+          return {
+            ...makeEmptyResult(
+              productId,
+              taskId,
+              "ui_drift",
+              `Could not upload reference images (UI changed?): ${err instanceof Error ? err.message : String(err)}`,
+              Math.round((Date.now() - startedAt) / 1000)
+            ),
+            projectUrl,
+            expectedCount,
+          };
+        }
+      }
+
+      if (await isTaskCancelled(opts.server, taskId)) {
+        return {
+          ...makeEmptyResult(productId, taskId, "cancelled", "Cancelled before prompt submission."),
+          projectUrl,
+          expectedCount,
+          durationSec: Math.round((Date.now() - startedAt) / 1000),
+        };
+      }
+
+      // 4. Submit all-in-one prompt
+      try {
+        const execPrompt = buildFlowExecutionPrompt(
+          bundle.allInOnePrompt,
+          bundle.refFiles.length,
+          expectedCount
+        );
+        await fillAndSubmitPrompt(page, execPrompt, state);
+      } catch (err) {
+        return {
+          ...makeEmptyResult(
+            productId,
+            taskId,
+            "ui_drift",
+            `Could not submit prompt (UI changed?): ${err instanceof Error ? err.message : String(err)}`,
+            Math.round((Date.now() - startedAt) / 1000)
+          ),
+          projectUrl,
+          expectedCount,
+        };
+      }
+      console.log(`[flow-runner] [${productId}] Submitted prompt — waiting for ${expectedCount} scene(s)...`);
+
+      // 5. Wait for generated tiles with cooperative cancellation
+      const wait1 = await waitForImagesWithCancel(
+        page,
+        state,
+        expectedCount,
+        opts.timeoutSec * 1000,
+        opts,
+        taskId
+      );
+      if (wait1.cancelled) {
+        return {
+          ...makeEmptyResult(productId, taskId, "cancelled", "Task cancelled by user."),
+          projectUrl,
+          capturedCount: state.capturedImages.length,
+          expectedCount,
+          durationSec: Math.round((Date.now() - startedAt) / 1000),
+        };
+      }
+
+      // 6. Extract full-res 1K images via /edit/<id> lightbox
+      if (state.capturedImages.length < expectedCount) {
+        await extractGeneratedTilesLightbox(page, state, bundle, expectedCount);
+      }
+
+      // 7. 5/5 Auto Top-Up (1 retry) if we captured some but not all expected slots
+      if (state.capturedImages.length > 0 && state.capturedImages.length < expectedCount) {
+        const capturedSlotIds = new Set(state.capturedImages.map((img) => img.slotId).filter(Boolean));
+        const missingPrompts = bundle.prompts.filter((p) => !capturedSlotIds.has(p.id));
+        if (missingPrompts.length > 0 && !(await isTaskCancelled(opts.server, taskId))) {
+          console.log(
+            `[flow-runner] [${productId}] Auto top-up: requesting ${missingPrompts.length} missing slot(s): ${missingPrompts.map((p) => p.label).join(", ")}`
           );
+          try {
+            await fillAndSubmitPrompt(page, buildTopUpPrompt(missingPrompts), state);
+
+            const wait2 = await waitForImagesWithCancel(
+              page,
+              state,
+              expectedCount,
+              TOP_UP_TIMEOUT_MS,
+              opts,
+              taskId
+            );
+            if (wait2.cancelled) {
+              return {
+                ...makeEmptyResult(productId, taskId, "cancelled", "Task cancelled during top-up."),
+                projectUrl,
+                capturedCount: state.capturedImages.length,
+                expectedCount,
+                durationSec: Math.round((Date.now() - startedAt) / 1000),
+              };
+            }
+
+            if (state.capturedImages.length < expectedCount) {
+              await extractGeneratedTilesLightbox(page, state, bundle, expectedCount);
+            }
+          } catch (err) {
+            console.warn(
+              `[flow-runner] [${productId}] Top-up retry skipped: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
         }
       }
     }
@@ -912,9 +1382,10 @@ async function runProductInTab(context, existingPage, productId, opts) {
     // 8. Import & Sharp-scrub directly into Open Etsy Studio
     const scenes = state.capturedImages.slice(0, expectedCount).map((img, i) => ({
       filePath: img.filePath,
-      presetKey: bundle.prompts[i]?.id || `scene-${i + 1}`,
-      prompt: bundle.prompts[i]?.prompt || "Generated via scripts/flow-runner.mjs (Google Flow)",
-      altText: `${bundle.title} — ${bundle.prompts[i]?.label || `Scene ${i + 1}`}`,
+      presetKey: img.slotId || bundle.prompts[i]?.id || `scene-${i + 1}`,
+      prompt:
+        img.slotPrompt || bundle.prompts[i]?.prompt || "Generated via scripts/flow-runner.mjs (Google Flow)",
+      altText: `${bundle.title} — ${img.slotLabel || bundle.prompts[i]?.label || `Scene ${i + 1}`}`,
       approved: true,
       provider: "google-flow",
     }));
