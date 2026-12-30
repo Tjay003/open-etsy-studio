@@ -287,14 +287,31 @@ async function fetchProductBundle(server, productId, onlySlots) {
 
   if (manifestRes.ok) {
     const manifest = await manifestRes.json();
+    const refsDir = path.join(tmpDir, "refs");
+    fs.mkdirSync(refsDir, { recursive: true });
+
+    const stageRefFile = (entry, fallbackName) => {
+      const srcPath = typeof entry === "string" ? entry : entry?.absPath;
+      if (!srcPath || !fs.existsSync(srcPath)) return null;
+      const desiredName =
+        typeof entry === "object" && entry?.name
+          ? path.basename(String(entry.name))
+          : fallbackName || path.basename(srcPath);
+      const destPath = path.join(refsDir, desiredName);
+      fs.copyFileSync(srcPath, destPath);
+      return destPath;
+    };
+
     const refFiles = [];
     for (const r of Array.isArray(manifest?.refFiles) ? manifest.refFiles : []) {
-      const p = typeof r === "string" ? r : r?.absPath;
-      if (p && fs.existsSync(p)) refFiles.push(p);
+      const staged = stageRefFile(r);
+      if (staged) refFiles.push(staged);
     }
     for (const t of Array.isArray(manifest?.templateFiles) ? manifest.templateFiles : []) {
-      const p = typeof t === "string" ? t : t?.absPath;
-      if (p && fs.existsSync(p)) refFiles.push(p);
+      const fallback =
+        typeof t === "object" && t?.filename ? path.basename(String(t.filename)) : null;
+      const staged = stageRefFile(t, fallback);
+      if (staged) refFiles.push(staged);
     }
 
     const allPrompts = normalizeManifestPrompts(manifest?.prompts);
@@ -637,55 +654,7 @@ async function acceptAgreeIfVisible(page) {
   }
 }
 
-async function uploadReferenceImages(page, refFiles, productId) {
-  if (refFiles.length === 0) return;
-
-  // Fast path if an input[type="file"] is already mounted
-  const directInput = page.locator('input[type="file"]').first();
-  if ((await directInput.count().catch(() => 0)) > 0) {
-    await directInput.setInputFiles(refFiles);
-    await page.waitForTimeout(1500);
-    await acceptAgreeIfVisible(page);
-    await page.waitForTimeout(1500);
-    console.log(`[flow-runner] [${productId}] Uploaded ${refFiles.length} ref image(s).`);
-    return;
-  }
-
-  const firstTrigger = await openUploadTrigger(page);
-  if (!firstTrigger) {
-    throw new Error("Could not find Flow 'Upload media' or 'Add media menu -> Upload' trigger.");
-  }
-
-  const [chooser] = await Promise.all([
-    page.waitForEvent("filechooser", { timeout: 10000 }),
-    firstTrigger.click(),
-  ]);
-
-  if (chooser.isMultiple()) {
-    await chooser.setFiles(refFiles);
-  } else {
-    await chooser.setFiles(refFiles[0]);
-    await page.waitForTimeout(1200);
-    await acceptAgreeIfVisible(page);
-    for (const filePath of refFiles.slice(1)) {
-      const nextTrigger = await openUploadTrigger(page);
-      if (!nextTrigger) {
-        throw new Error(`Could not reopen Flow upload trigger for ${path.basename(filePath)}.`);
-      }
-      const [nextChooser] = await Promise.all([
-        page.waitForEvent("filechooser", { timeout: 10000 }),
-        nextTrigger.click(),
-      ]);
-      await nextChooser.setFiles(filePath);
-      await page.waitForTimeout(1200);
-      await acceptAgreeIfVisible(page);
-    }
-  }
-
-  await page.waitForTimeout(1500);
-  await acceptAgreeIfVisible(page);
-  await page.waitForTimeout(1500);
-  // Dismiss the "Add ingredients" CDK overlay backdrop if still open after upload
+async function dismissFlowOverlays(page) {
   for (let i = 0; i < 3; i++) {
     const backdrop = page.locator(".cdk-overlay-backdrop-showing").first();
     if (!(await backdrop.isVisible().catch(() => false))) break;
@@ -696,7 +665,141 @@ async function uploadReferenceImages(page, refFiles, productId) {
       await page.waitForTimeout(300);
     }
   }
-  console.log(`[flow-runner] [${productId}] Uploaded ${refFiles.length} ref image(s).`);
+}
+
+async function waitForRefsUploadedToLibrary(page, expectedCount) {
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
+    const libraryTiles = await page
+      .locator('img[alt="Tile displaying a user\'s image"]')
+      .count()
+      .catch(() => 0);
+    const popoverItems = await page
+      .locator(".cdk-overlay-pane button")
+      .filter({ hasText: /Image$/ })
+      .count()
+      .catch(() => 0);
+    const uploadingCount = await page
+      .locator('[role="progressbar"]:visible')
+      .count()
+      .catch(() => 0);
+    if ((libraryTiles >= expectedCount || popoverItems >= expectedCount) && uploadingCount === 0) {
+      await page.waitForTimeout(1200);
+      return true;
+    }
+    await page.waitForTimeout(700);
+  }
+  return false;
+}
+
+async function attachUploadedRefsToChatbox(page, refFiles, productId) {
+  const ingredientImgs = page.locator('img[alt="Ingredient image"]');
+  let attachedCount = await ingredientImgs.count().catch(() => 0);
+
+  if (attachedCount < refFiles.length) {
+    for (let i = 0; i < refFiles.length; i++) {
+      attachedCount = await ingredientImgs.count().catch(() => 0);
+      if (attachedCount >= refFiles.length) break;
+
+      const baseName = path.basename(refFiles[i]);
+      const overlayPane = page.locator(".cdk-overlay-pane").first();
+      if (!(await overlayPane.isVisible().catch(() => false))) {
+        const addIngredientsBtn = page
+          .getByRole("button", { name: /Add ingredients to the prompt box/i })
+          .first();
+        if (await waitVisible(addIngredientsBtn, 4000)) {
+          await addIngredientsBtn.click().catch(() => {});
+          await waitVisible(overlayPane, 4000);
+        }
+      }
+
+      const itemButtons = page.locator(".cdk-overlay-pane button").filter({ hasText: /Image$/ });
+      const matchingBtn = page
+        .locator(".cdk-overlay-pane button")
+        .filter({ hasText: baseName })
+        .first();
+      let targetBtn = null;
+      if (await matchingBtn.isVisible().catch(() => false)) {
+        targetBtn = matchingBtn;
+      } else {
+        const fallbackCount = await itemButtons.count().catch(() => 0);
+        if (i < fallbackCount) {
+          targetBtn = itemButtons.nth(i);
+        }
+      }
+
+      if (!targetBtn) continue;
+
+      await targetBtn.click().catch(() => {});
+      await page.waitForTimeout(300);
+
+      const addToPromptBtn = page
+        .locator(".cdk-overlay-pane button", { hasText: /Add to prompt/i })
+        .first();
+      if (await waitVisible(addToPromptBtn, 1200)) {
+        await addToPromptBtn.click().catch(() => {});
+        await page.waitForTimeout(350);
+      }
+    }
+  }
+
+  await dismissFlowOverlays(page);
+  attachedCount = await ingredientImgs.count().catch(() => 0);
+  console.log(
+    `[flow-runner] [${productId}] Attached ${attachedCount}/${refFiles.length} ref image(s) to chatbox.`
+  );
+  return attachedCount;
+}
+
+async function uploadAndAttachReferenceImages(page, refFiles, productId) {
+  if (refFiles.length === 0) return;
+
+  // Step A: Upload all reference files into the Flow project library
+  const directInput = page.locator('input[type="file"]').first();
+  if ((await directInput.count().catch(() => 0)) > 0) {
+    await directInput.setInputFiles(refFiles);
+  } else {
+    const firstTrigger = await openUploadTrigger(page);
+    if (!firstTrigger) {
+      throw new Error("Could not find Flow 'Upload media' or 'Add media menu -> Upload' trigger.");
+    }
+
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser", { timeout: 10000 }),
+      firstTrigger.click(),
+    ]);
+
+    if (chooser.isMultiple()) {
+      await chooser.setFiles(refFiles);
+    } else {
+      await chooser.setFiles(refFiles[0]);
+      await page.waitForTimeout(1200);
+      await acceptAgreeIfVisible(page);
+      for (const filePath of refFiles.slice(1)) {
+        const nextTrigger = await openUploadTrigger(page);
+        if (!nextTrigger) {
+          throw new Error(`Could not reopen Flow upload trigger for ${path.basename(filePath)}.`);
+        }
+        const [nextChooser] = await Promise.all([
+          page.waitForEvent("filechooser", { timeout: 10000 }),
+          nextTrigger.click(),
+        ]);
+        await nextChooser.setFiles(filePath);
+        await page.waitForTimeout(1200);
+        await acceptAgreeIfVisible(page);
+      }
+    }
+  }
+
+  await page.waitForTimeout(1200);
+  await acceptAgreeIfVisible(page);
+
+  // Step B: Wait for ALL reference images to finish uploading to the project library
+  await waitForRefsUploadedToLibrary(page, refFiles.length);
+  console.log(`[flow-runner] [${productId}] All ${refFiles.length} ref image(s) uploaded to library.`);
+
+  // Step C: Explicitly attach ALL uploaded reference images as Ingredients inside the chatbox
+  await attachUploadedRefsToChatbox(page, refFiles, productId);
 }
 
 function locatePromptInput(page) {
@@ -1017,15 +1120,6 @@ async function waitForImagesWithCancel(page, state, targetCount, maxWaitMs, opts
   return { cancelled: false };
 }
 
-function buildFlowExecutionPrompt(basePrompt, refCount, expectedCount) {
-  const header = [
-    `EXECUTION DIRECTIVE (MANDATORY): Use ALL ${refCount} attached uploaded project image(s) together as product references — Uploaded Image 1 is the primary hero reference photo and the remaining uploaded images provide additional angles, details, and dimensions.`,
-    `Do NOT ask any clarifying questions, do NOT ask which image to use, and do NOT ask for plan confirmation. Immediately generate all ${expectedCount} standalone full-frame images now.`,
-    "",
-  ].join("\n");
-  return `${header}${basePrompt}`;
-}
-
 function buildTopUpPrompt(missingPrompts) {
   const labels = missingPrompts.map((p, idx) => `${idx + 1}. [${p.label}] ${p.prompt.trim()}`);
   return [
@@ -1236,10 +1330,10 @@ async function runProductInTab(context, existingPage, productId, opts) {
         `[flow-runner] [${productId}] Defaults: ${opts.model} · ${opts.ratio} · x${opts.outputs} · ${opts.resolution} · ${opts.thinking}`
       );
 
-      // 3. Upload ALL reference images in one shot
+      // 3. Upload ALL reference images, wait until uploaded, then attach them to the chatbox
       if (bundle.refFiles.length > 0) {
         try {
-          await uploadReferenceImages(page, bundle.refFiles, productId);
+          await uploadAndAttachReferenceImages(page, bundle.refFiles, productId);
         } catch (err) {
           return {
             ...makeEmptyResult(
@@ -1264,14 +1358,9 @@ async function runProductInTab(context, existingPage, productId, opts) {
         };
       }
 
-      // 4. Submit all-in-one prompt
+      // 4. Submit clean 00-all-in-one-prompt.txt directly
       try {
-        const execPrompt = buildFlowExecutionPrompt(
-          bundle.allInOnePrompt,
-          bundle.refFiles.length,
-          expectedCount
-        );
-        await fillAndSubmitPrompt(page, execPrompt, state);
+        await fillAndSubmitPrompt(page, bundle.allInOnePrompt, state);
       } catch (err) {
         return {
           ...makeEmptyResult(

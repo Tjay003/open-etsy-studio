@@ -72,7 +72,6 @@ import {
   requireShop,
   resetBuilt,
   resolveDataDir,
-  resolveEffectiveSceneSlots,
   resolveExportDir,
   retryTask,
   safeJsonParse,
@@ -2416,110 +2415,64 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     const detail = getProductDetail(db, productId, { assetStore });
     if (!detail) throw new NotFoundError("Product");
 
+    const manifest = buildFlowManifest(db, assetStore, productId);
     const zip = new JSZip();
-    const refImage =
-      detail.images.find((i) => i.id === detail.product.reference_image_id) ??
-      detail.images[0] ??
-      null;
 
-    if (refImage?.local_path && assetStore.assetExists(refImage.local_path)) {
-      const ext = extFromAssetPath(refImage.local_path);
-      zip.file(`00-reference-main.${ext}`, assetStore.readAsset(refImage.local_path));
+    for (const ref of manifest.refFiles) {
+      if (fs.existsSync(ref.absPath)) {
+        zip.file(ref.name, fs.readFileSync(ref.absPath));
+      }
     }
 
-    const extraRefs = detail.images
-      .filter((i) => i.id !== refImage?.id && i.local_path && assetStore.assetExists(i.local_path))
-      .slice(0, 3);
-    extraRefs.forEach((img, idx) => {
-      if (!img.local_path) return;
-      const ext = extFromAssetPath(img.local_path);
-      zip.file(`0${idx + 1}-reference-extra.${ext}`, assetStore.readAsset(img.local_path));
-    });
-
-    const shopSlots = resolveEffectiveSceneSlots(detail.shop.scene_slots);
     const slotTemplates: Array<{ slotLabel: string; filename: string }> = [];
-    for (const slot of shopSlots) {
-      if (slot.templateImageKey && assetStore.assetExists(slot.templateImageKey)) {
-        const ext = extFromAssetPath(slot.templateImageKey);
-        const safeBase = safeFileSlug(slot.templateImageName || slot.id);
-        const filename = `templates/${slot.id}-${safeBase}.${ext}`;
-        zip.file(filename, assetStore.readAsset(slot.templateImageKey));
-        slotTemplates.push({ slotLabel: slot.label, filename });
+    for (const tpl of manifest.templateFiles) {
+      if (fs.existsSync(tpl.absPath)) {
+        zip.file(tpl.filename, fs.readFileSync(tpl.absPath));
+        slotTemplates.push({ slotLabel: tpl.slotLabel, filename: tpl.filename });
       }
     }
 
-    const rawPrompts = detail.promptPack?.prompts;
-    const promptList: Array<{ id: string; label: string; prompt: string }> = [];
-    if (Array.isArray(rawPrompts)) {
-      rawPrompts.forEach((entry, idx) => {
-        const obj = (entry ?? {}) as Record<string, unknown>;
-        promptList.push({
-          id: typeof obj.slotId === "string" ? obj.slotId : `slot-${idx + 1}`,
-          label: typeof obj.label === "string" ? obj.label : `Scene ${idx + 1}`,
-          prompt: typeof obj.prompt === "string" ? obj.prompt : JSON.stringify(obj),
-        });
-      });
-    } else if (rawPrompts && typeof rawPrompts === "object") {
-      const rec = rawPrompts as Record<string, unknown>;
-      const arr = Array.isArray(rec.prompts)
-        ? rec.prompts
-        : Array.isArray(rec.scenes)
-          ? rec.scenes
-          : Array.isArray(rec.slots)
-            ? rec.slots
-            : null;
-      if (arr) {
-        arr.forEach((entry, idx) => {
-          const obj = (entry ?? {}) as Record<string, unknown>;
-          promptList.push({
-            id: typeof obj.slotId === "string" ? obj.slotId : typeof obj.id === "string" ? obj.id : `slot-${idx + 1}`,
-            label: typeof obj.label === "string" ? obj.label : `Scene ${idx + 1}`,
-            prompt: typeof obj.prompt === "string" ? obj.prompt : JSON.stringify(obj),
-          });
-        });
-      }
-    }
-
-    if (promptList.length === 0) {
-      for (const slot of shopSlots) {
-        promptList.push({
-          id: slot.id,
-          label: slot.label,
-          prompt:
-            slot.prompt.trim() ||
-            detail.shop.scene_design_theme.trim() ||
-            `Clean editorial Etsy listing photo: ${slot.label}.`,
-        });
-      }
-    }
-
+    const packPromptsObj =
+      detail.promptPack?.prompts &&
+      typeof detail.promptPack.prompts === "object" &&
+      !Array.isArray(detail.promptPack.prompts)
+        ? (detail.promptPack.prompts as Record<string, unknown>)
+        : null;
+    const analysis =
+      (packPromptsObj?.analysis as Record<string, unknown> | null | undefined) ?? null;
     const brief = buildFlowAgentBrief({
-      productTitle: detail.latestDraft?.title || detail.product.title,
-      prompts: promptList,
+      productTitle: manifest.title,
+      analysis: analysis as Parameters<typeof buildFlowAgentBrief>[0]["analysis"],
+      prompts: manifest.prompts,
       slotTemplates,
     });
 
-    const textSections = [
-      brief.allInOnePrompt,
-      "",
-      "--- SEPARATE SLOT PROMPTS ---",
-      ...promptList.map((p, i) => `\n[${i + 1}] ${p.label}\n${p.prompt}`),
-      "",
-      "--- OPTIONAL VIDEO PROMPT ---",
-      brief.videoPrompt,
-      "",
-    ].join("\n");
-
-    zip.file("PROMPT-PACK.txt", textSections);
+    zip.file("00-all-in-one-prompt.txt", brief.allInOnePrompt);
+    zip.file("01-agent-instructions.txt", brief.agentInstructions);
+    zip.file("02-agent-batch-prompt.txt", brief.batchPrompt);
+    zip.file("03-veo-video-prompt.txt", brief.videoPrompt);
+    zip.file(
+      "README-FLOW-AGENT.txt",
+      [
+        "Google Flow Agent Mode — 1-Paste Batch Guide",
+        "============================================",
+        "",
+        "1. Open Google Flow: https://flow.google.com/ and create/open a project.",
+        "2. Upload 00-reference-main and all 01..07-reference-angle images as Ingredients and attach them to the prompt box.",
+        "3. Paste 00-all-in-one-prompt.txt (combines 01-agent-instructions.txt + 02-agent-batch-prompt.txt) to generate all standalone scenes in one pass.",
+        "4. (Optional) Use your best generated Hero image as First Frame with 03-veo-video-prompt.txt to render a 5s Etsy listing video.",
+        "",
+      ].join("\n")
+    );
     zip.file(
       "prompt-pack.json",
       JSON.stringify(
         {
-          productId: detail.product.id,
-          itemNumber: detail.product.item_number,
-          title: detail.latestDraft?.title || detail.product.title,
+          productId: manifest.productId,
+          itemNumber: manifest.itemNumber,
+          title: manifest.title,
           brief,
-          prompts: promptList,
+          prompts: manifest.prompts,
           slotTemplates,
         },
         null,
@@ -2531,8 +2484,8 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       type: "nodebuffer",
       compression: "DEFLATE",
     });
-    const slug = safeFileSlug(detail.latestDraft?.title || detail.product.title);
-    const filename = `${String(detail.product.item_number).padStart(3, "0")}-${slug}-flow-bundle.zip`;
+    const slug = safeFileSlug(manifest.title);
+    const filename = `${String(manifest.itemNumber).padStart(3, "0")}-${slug}-flow-bundle.zip`;
 
     return new Response(new Uint8Array(zipBuffer), {
       status: 200,

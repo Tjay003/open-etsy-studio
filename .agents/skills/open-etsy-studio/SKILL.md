@@ -21,7 +21,8 @@ When the user says **"run etsy listing studio"** or **"run open-etsy-studio in l
    - While parked, the server shows a pulsing green **Live Session Listening** badge and buttons switch to **Generate Copy** / **Generate Scenes**.
 3. **Per-Product Fresh Subagent Isolation (Mandatory), then re-arm:**
    - The main session acts strictly as a lean **Live Session Coordinator** — never process multiple products directly in the main chat context.
-   - When the waiter returns `status: "task"`, spawn a **fresh subagent per product** (`invoke_subagent` with `TypeName: "self"`, distinct role e.g. `Product #001 Worker`, or `Shop Theme Analyzer` for `shop.analyze_theme` / `shop.analyze_slot_theme`) passing the claimed `task`, `product`, and `shop` metadata.
+   - When the waiter returns `status: "task"`, spawn a **fresh subagent per product** (`invoke_subagent` with `TypeName: "self"`, `Model: "flash"` for fast 2–3 turn Phase A copy/prompt workers, distinct role e.g. `Product #001 Worker`, or `Shop Theme Analyzer` for `shop.analyze_theme` / `shop.analyze_slot_theme`) passing the claimed `task`, `product`, and `shop` metadata.
+   - **Fast Phase A Worker Pattern (≤3 turns):** (1) load compact `studio_product_prepare_bundle`, (2) inspect `contact-sheet.jpg` (+ sizing chart only if text is illegible on the sheet), (3) save `studio_draft_save` + `studio_scene_save_prompt_pack` + `studio_tasks_update` in one combined script call.
    - That fresh subagent executes the full grounded workflow below (streaming progress steps via `studio_tasks_update`), generates/scrubs scenes with native image generation via `studio_scene_import_and_scrub` (in Antigravity, **Nano Banana 3**), marks the task `completed` (or `failed` with `errorMessage`), and returns a concise summary.
    - **Immediately re-arm the waiter** after dispatching so the next click wakes you automatically (cap at 3 concurrent product workers).
    - If the waiter returns `status: "timeout"`, re-arm it silently while the session is active or inform the user it paused.
@@ -74,11 +75,14 @@ Call `studio_status`.
    - Sharp strips EXIF/IPTC/XMP/C2PA metadata, logs forensics, saves under `./data/assets/`, and pushes a live SSE update directly to the open browser tab.
 
 #### Tier 2 — Agents WITHOUT Native Image Generation (e.g., Claude Code, Cursor, Codex)
-1. Call `studio_scene_save_prompt_pack` with `{ productId, mode, prompts }` containing one copy-pasteable image-to-image prompt per slot in the shop blueprint, explicitly anchored to the product reference photo and styling theme.
+1. Call `studio_scene_save_prompt_pack` with `{ productId, mode, analysis, flowTileNumber, prompts }` containing one copy-pasteable image-to-image prompt per slot in the shop blueprint, explicitly anchored to the product reference photo and styling theme.
+   - **Smart Reference Picker & Crisp Prompt Rules:**
+     - Keep each slot prompt short and crisp (2–4 sentences, ~400–650 chars) so `00-all-in-one-prompt.txt` stays ~4–4.8 KB (matching `EtsyFullStack`).
+     - Always record `analysis` (`productType`, `scaleAndSetting`, `rationale`), `flowTileNumber`, and distinct clean `tileNumber`s on each slot (disqualifying dimension charts, text overlays, badges, and watermarks) so up to **8 clean angles** (`00-reference-main` + `01..07-reference-angle`) are bundled automatically into both the Flow manifest and ZIP.
 2. Inform the user that the **`$0` I2I Prompt Pack** is saved in Studio under **Scenes & Prompts**. They can paste each prompt into Google Flow, Gemini, or ChatGPT with their reference image attached, then drag-and-drop the results into Studio's batch dropzone for automatic Sharp EXIF/C2PA scrubbing.
 
 #### Flow Automation (`scene.flow` Tasks)
-- Run deterministic `scripts/flow-runner.mjs` **first** (0 LLM browser tokens).
+- Run deterministic `scripts/flow-runner.mjs` **first** (0 LLM browser tokens). It uploads up to 8 clean named refs (`00-reference-main.*` + `01..07-reference-angle.*`), waits for full library upload, explicitly attaches all refs as `Ingredient image` chips in the chatbox, and pastes the clean `00-all-in-one-prompt.txt`.
 - Escalate to `/browser` **only** if `flow-runner.mjs` returns `ui_drift` or `partial`.
 
 ### 6. Update Task & Report Summary

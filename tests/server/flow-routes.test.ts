@@ -8,6 +8,7 @@ import {
   createShop,
   enqueueTasks,
   getTask,
+  savePromptPack,
   updateTask,
   type AgentTask,
 } from "@open-etsy-studio/core";
@@ -258,5 +259,79 @@ describe("@open-etsy-studio/server flow & task routes", () => {
 
     // Cleanup synthetic auth file
     fs.rmSync(status1.profileDir, { recursive: true, force: true });
+  });
+
+  it("buildFlowManifest picks up to 8 clean refs, prioritizes promptPack picks, skips sizing images, and includes analysis", async () => {
+    const imgs = [];
+    for (let i = 0; i < 10; i++) {
+      imgs.push({
+        role: i === 0 ? ("main" as const) : ("extra" as const),
+        sort_index: i,
+        buffer: await makeJpeg({ r: 100 + i * 10, g: 120, b: 140 }),
+      });
+    }
+    const created = await createProduct(ctx.db, {
+      shopId,
+      title: "Multi-Angle Walnut Side Table",
+      notes: "Solid walnut, brass accents",
+      images: imgs,
+      assetStore: ctx.assetStore,
+    });
+    const multiProdId = created.product.id;
+    const sizingImgId = created.images[2]!.id;
+    const pickedAngleId = created.images[7]!.id;
+
+    // Mark image #2 as a sizing chart so it should be skipped when clean angles exist
+    ctx.db
+      .prepare("UPDATE products SET sizing_image_ids_json = ? WHERE id = ?")
+      .run(JSON.stringify([sizingImgId]), multiProdId);
+
+    savePromptPack(ctx.db, {
+      productId: multiProdId,
+      mode: "google_flow",
+      prompts: {
+        analysis: {
+          productType: "Solid walnut side table with matte brass legs",
+          scaleAndSetting: "Beside a linen sofa in a Nordic living room",
+          rationale: "Shows clean front and 3/4 angles without sizing overlays.",
+        },
+        prompts: [
+          {
+            id: "scene-2",
+            label: "Hero Lifestyle Shot",
+            prompt: "Place the walnut side table beside a linen sofa.",
+            referenceImageId: pickedAngleId,
+          },
+          {
+            id: "scene-3",
+            label: "45° 3/4 View",
+            prompt: "Photograph the table from a 45-degree angle.",
+            tileNumber: 6,
+          },
+        ],
+      },
+    });
+
+    const res = await ctx.app.request(`/api/products/${multiProdId}/flow-manifest`);
+    expect(res.status).toBe(200);
+    const manifest = (await res.json()) as {
+      refFiles: Array<{ name: string; role: string; absPath: string }>;
+      allInOnePrompt: string;
+    };
+
+    expect(manifest.refFiles.length).toBe(8);
+    expect(manifest.refFiles[0]!.name).toMatch(/^00-reference-main\./);
+    expect(manifest.refFiles[1]!.name).toMatch(/^01-reference-angle\./);
+    expect(manifest.refFiles[7]!.name).toMatch(/^07-reference-angle\./);
+
+    const pickedPath = ctx.assetStore.resolvePath(created.images[7]!.local_path!);
+    const sizingPath = ctx.assetStore.resolvePath(created.images[2]!.local_path!);
+    const tile6Path = ctx.assetStore.resolvePath(created.images[5]!.local_path!);
+    const paths = manifest.refFiles.map((r) => r.absPath);
+    expect(paths).toContain(pickedPath);
+    expect(paths).toContain(tile6Path);
+    expect(paths).not.toContain(sizingPath);
+    expect(manifest.allInOnePrompt).toContain("Solid walnut side table with matte brass legs");
+    expect(manifest.allInOnePrompt).toContain("Beside a linen sofa in a Nordic living room");
   });
 });

@@ -13,6 +13,7 @@ import {
   updateTask,
   type AgentTask,
   type AssetStore,
+  type ScenePromptAnalysis,
   type StudioDb,
 } from "@open-etsy-studio/core";
 import type { StudioSseBus } from "./sse.js";
@@ -386,22 +387,42 @@ function computeMissingSlotIdsLocal(
   return remaining.slice(positionalApprovedCount);
 }
 
-function parsePromptPackList(rawPrompts: unknown): FlowManifestPromptItem[] {
-  const promptList: FlowManifestPromptItem[] = [];
-  if (Array.isArray(rawPrompts)) {
-    rawPrompts.forEach((entry, idx) => {
-      const obj = (entry ?? {}) as Record<string, unknown>;
-      promptList.push({
-        id:
-          typeof obj.slotId === "string"
-            ? obj.slotId
-            : typeof obj.id === "string"
-              ? obj.id
-              : `slot-${idx + 1}`,
-        label: typeof obj.label === "string" ? obj.label : `Scene ${idx + 1}`,
-        prompt: typeof obj.prompt === "string" ? obj.prompt : JSON.stringify(obj),
-      });
+export const FLOW_MAX_SECONDARY_REFS = 7;
+
+interface ParsedPromptEntry extends FlowManifestPromptItem {
+  referenceImageId?: string | null;
+  tileNumber?: number | null;
+}
+
+function parsePromptPackList(rawPrompts: unknown): ParsedPromptEntry[] {
+  const promptList: ParsedPromptEntry[] = [];
+  const pushEntry = (entry: unknown, idx: number) => {
+    const obj = (entry ?? {}) as Record<string, unknown>;
+    const rawTile = obj.tileNumber;
+    const tileNumber =
+      typeof rawTile === "number" && Number.isInteger(rawTile) && rawTile >= 1
+        ? rawTile
+        : null;
+    const rawRefId =
+      typeof obj.referenceImageId === "string" && obj.referenceImageId.trim()
+        ? obj.referenceImageId.trim()
+        : null;
+    promptList.push({
+      id:
+        typeof obj.slotId === "string"
+          ? obj.slotId
+          : typeof obj.id === "string"
+            ? obj.id
+            : `slot-${idx + 1}`,
+      label: typeof obj.label === "string" ? obj.label : `Scene ${idx + 1}`,
+      prompt: typeof obj.prompt === "string" ? obj.prompt : JSON.stringify(obj),
+      referenceImageId: rawRefId,
+      tileNumber,
     });
+  };
+
+  if (Array.isArray(rawPrompts)) {
+    rawPrompts.forEach(pushEntry);
   } else if (rawPrompts && typeof rawPrompts === "object") {
     const rec = rawPrompts as Record<string, unknown>;
     const arr = Array.isArray(rec.prompts)
@@ -412,20 +433,7 @@ function parsePromptPackList(rawPrompts: unknown): FlowManifestPromptItem[] {
           ? rec.slots
           : null;
     if (arr) {
-      arr.forEach((entry, idx) => {
-        const obj = (entry ?? {}) as Record<string, unknown>;
-        promptList.push({
-          id:
-            typeof obj.slotId === "string"
-              ? obj.slotId
-              : typeof obj.id === "string"
-                ? obj.id
-                : `slot-${idx + 1}`,
-          label: typeof obj.label === "string" ? obj.label : `Scene ${idx + 1}`,
-          prompt:
-            typeof obj.prompt === "string" ? obj.prompt : JSON.stringify(obj),
-        });
-      });
+      arr.forEach(pushEntry);
     }
   }
   return promptList;
@@ -441,36 +449,105 @@ export function buildFlowManifest(
   if (!detail) throw new NotFoundError("Product");
 
   const productTitle = detail.latestDraft?.title || detail.product.title;
-  const refFiles: FlowManifestRefFile[] = [];
+  const packPromptsObj =
+    detail.promptPack?.prompts &&
+    typeof detail.promptPack.prompts === "object" &&
+    !Array.isArray(detail.promptPack.prompts)
+      ? (detail.promptPack.prompts as Record<string, unknown>)
+      : null;
+  const parsedPrompts = parsePromptPackList(detail.promptPack?.prompts);
+  const analysis =
+    (packPromptsObj?.analysis as ScenePromptAnalysis | null | undefined) ?? null;
 
-  const refImage =
-    detail.images.find((i) => i.id === detail.product.reference_image_id) ??
-    detail.images[0] ??
+  // Build usable image lists (non-sizing clean angles prioritized ahead of sizing charts)
+  const usableImages = detail.images.filter(
+    (img) => Boolean(img.local_path) && assetStore.assetExists(img.local_path!)
+  );
+  const imagesById = new Map(usableImages.map((img) => [img.id, img]));
+  const sizingIds = new Set(
+    Array.isArray(detail.product.sizing_image_ids)
+      ? detail.product.sizing_image_ids
+      : []
+  );
+  const cleanImages = usableImages.filter((img) => !sizingIds.has(img.id));
+  const orderedImages = [...cleanImages, ...usableImages.filter((img) => sizingIds.has(img.id))];
+
+  const resolvePromptRefId = (entry: ParsedPromptEntry): string | null => {
+    if (entry.referenceImageId && imagesById.has(entry.referenceImageId)) {
+      return entry.referenceImageId;
+    }
+    if (entry.tileNumber && entry.tileNumber >= 1 && entry.tileNumber <= detail.images.length) {
+      const candidate = detail.images[entry.tileNumber - 1];
+      if (candidate && imagesById.has(candidate.id)) {
+        return candidate.id;
+      }
+    }
+    return null;
+  };
+
+  const flowRefIdCandidate = (() => {
+    const rawPackRef = detail.promptPack?.flow_reference_image_id;
+    if (typeof rawPackRef === "string" && imagesById.has(rawPackRef)) return rawPackRef;
+    const rawPackTile = packPromptsObj?.flowTileNumber;
+    if (typeof rawPackTile === "number" && Number.isInteger(rawPackTile) && rawPackTile >= 1 && rawPackTile <= detail.images.length) {
+      const candidate = detail.images[rawPackTile - 1];
+      if (candidate && imagesById.has(candidate.id)) return candidate.id;
+    }
+    return null;
+  })();
+
+  const primaryImage =
+    (flowRefIdCandidate ? imagesById.get(flowRefIdCandidate) : null) ??
+    (detail.product.reference_image_id ? imagesById.get(detail.product.reference_image_id) : null) ??
+    orderedImages[0] ??
     null;
 
-  if (refImage?.local_path && assetStore.assetExists(refImage.local_path)) {
-    const ext = extFromAssetPath(refImage.local_path);
+  const refFiles: FlowManifestRefFile[] = [];
+  const chosenRefIds = new Set<string>();
+  if (primaryImage?.local_path) {
+    const ext = extFromAssetPath(primaryImage.local_path);
     refFiles.push({
       name: `00-reference-main.${ext}`,
       role: "main",
-      absPath: assetStore.resolvePath(refImage.local_path),
+      absPath: assetStore.resolvePath(primaryImage.local_path),
     });
+    chosenRefIds.add(primaryImage.id);
   }
 
-  const extraRefs = detail.images
-    .filter(
-      (i) =>
-        i.id !== refImage?.id &&
-        Boolean(i.local_path) &&
-        assetStore.assetExists(i.local_path!)
-    )
-    .slice(0, 3);
+  // Secondary refs: prioritize distinct promptPack picks first, then top up from non-sizing images
+  // (only falling back to sizing images if fewer than 2 total refs exist).
+  const secondaryImages: typeof usableImages = [];
+  for (const entry of parsedPrompts) {
+    if (secondaryImages.length >= FLOW_MAX_SECONDARY_REFS) break;
+    const pickedId = resolvePromptRefId(entry);
+    if (!pickedId || chosenRefIds.has(pickedId)) continue;
+    const img = imagesById.get(pickedId);
+    if (!img) continue;
+    chosenRefIds.add(pickedId);
+    secondaryImages.push(img);
+  }
 
-  extraRefs.forEach((img, idx) => {
+  for (const img of cleanImages) {
+    if (secondaryImages.length >= FLOW_MAX_SECONDARY_REFS) break;
+    if (chosenRefIds.has(img.id)) continue;
+    chosenRefIds.add(img.id);
+    secondaryImages.push(img);
+  }
+
+  if (refFiles.length + secondaryImages.length < 2) {
+    for (const img of usableImages) {
+      if (secondaryImages.length >= FLOW_MAX_SECONDARY_REFS) break;
+      if (chosenRefIds.has(img.id)) continue;
+      chosenRefIds.add(img.id);
+      secondaryImages.push(img);
+    }
+  }
+
+  secondaryImages.forEach((img, idx) => {
     if (!img.local_path) return;
     const ext = extFromAssetPath(img.local_path);
     refFiles.push({
-      name: `0${idx + 1}-reference-extra.${ext}`,
+      name: `${String(idx + 1).padStart(2, "0")}-reference-angle.${ext}`,
       role: "extra",
       absPath: assetStore.resolvePath(img.local_path),
     });
@@ -492,7 +569,11 @@ export function buildFlowManifest(
     }
   }
 
-  let promptList = parsePromptPackList(detail.promptPack?.prompts);
+  let promptList: FlowManifestPromptItem[] = parsedPrompts.map(({ id, label, prompt }) => ({
+    id,
+    label,
+    prompt,
+  }));
   if (promptList.length === 0) {
     promptList = shopSlots.map((slot) => ({
       id: slot.id,
@@ -528,6 +609,7 @@ export function buildFlowManifest(
 
   const brief = buildFlowAgentBrief({
     productTitle,
+    analysis,
     prompts: promptList,
     slotTemplates,
   });
@@ -554,6 +636,7 @@ export function buildFlowManifest(
         .map((t) => ({ slotLabel: t.slotLabel, filename: t.filename }));
       missingSlotsPrompt = buildFlowAgentBrief({
         productTitle,
+        analysis,
         prompts: targetPrompts,
         slotTemplates: targetTemplates,
       }).allInOnePrompt;
