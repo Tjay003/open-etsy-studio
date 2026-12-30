@@ -828,6 +828,88 @@ function locatePromptInput(page) {
     .first();
 }
 
+function normalizeAsbBase(url) {
+  if (!url || typeof url !== "string") return "";
+  if (!url.startsWith("http") || !url.includes("/asb/")) return "";
+  const noQuery = url.split("?")[0];
+  return noQuery.replace(/=[a-zA-Z0-9_-]+$/, "");
+}
+
+const REFERENCE_LABEL_RE =
+  /^(?:0\d-reference-(?:main|angle)|\d+-ref-).*\.(?:webp|jpe?g|png)$/i;
+
+async function discoverGeneratedTiles(page, state) {
+  const pageData = await page.evaluate(() => {
+    const reuseBtns = [...document.querySelectorAll('button[aria-label="Reuse prompt"]')];
+    const genTiles = reuseBtns.map((btn, genIdx) => {
+      let card = btn.parentElement;
+      for (let k = 0; k < 8 && card; k++) {
+        if (card.querySelectorAll("img").length === 1) break;
+        card = card.parentElement;
+      }
+      const img = card && card.querySelectorAll("img").length === 1 ? card.querySelector("img") : null;
+      const cardBtns = card
+        ? [...card.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") || "")
+        : [];
+      const cardLabel =
+        cardBtns.find((l) => l && !/favourite|reuse prompt|download|more options|animate/i.test(l)) || "";
+      const rect = card ? card.getBoundingClientRect() : null;
+      return {
+        genIdx,
+        imgSrc: img ? img.src : "",
+        naturalWidth: img ? img.naturalWidth || 0 : 0,
+        naturalHeight: img ? img.naturalHeight || 0 : 0,
+        y: rect ? Math.round(rect.y) : 0,
+        x: rect ? Math.round(rect.x) : 0,
+        cardLabel,
+      };
+    });
+
+    const chatAltBySrc = [];
+    for (const img of document.querySelectorAll("img")) {
+      const alt = (img.getAttribute("alt") || "").trim();
+      if (!alt) continue;
+      if (/^Tile displaying a user's image$/i.test(alt)) continue;
+      if (/^Uploaded Image/i.test(alt)) continue;
+      if (/^Ingredient image$/i.test(alt)) continue;
+      if (img.src) {
+        chatAltBySrc.push({ src: img.src, alt });
+      }
+    }
+
+    return { genTiles, chatAltBySrc };
+  });
+
+  const chatAltByBase = new Map();
+  for (const item of pageData.chatAltBySrc) {
+    const base = normalizeAsbBase(item.src);
+    if (base && !chatAltByBase.has(base)) {
+      chatAltByBase.set(base, item.alt);
+    }
+  }
+
+  const seenBases = new Set();
+  const tiles = [];
+  for (const t of pageData.genTiles) {
+    const baseAsbUrl = normalizeAsbBase(t.imgSrc);
+    if (!baseAsbUrl) continue;
+    if (t.naturalWidth > 0 && t.naturalWidth < 128) continue;
+    if (t.cardLabel && REFERENCE_LABEL_RE.test(t.cardLabel.trim())) continue;
+    if (state?.preSubmitAsbBases?.has(baseAsbUrl)) continue;
+    if (state?.extractedAsbBases?.has(baseAsbUrl)) continue;
+    if (seenBases.has(baseAsbUrl)) continue;
+    seenBases.add(baseAsbUrl);
+    tiles.push({
+      ...t,
+      baseAsbUrl,
+      chatAlt: chatAltByBase.get(baseAsbUrl) || "",
+    });
+  }
+
+  tiles.sort((a, b) => (Math.abs(a.y - b.y) > 20 ? a.y - b.y : a.x - b.x));
+  return tiles;
+}
+
 async function fillAndSubmitPrompt(page, text, state) {
   // Ensure no CDK overlay backdrop intercepts clicks on the prompt box
   const backdrop = page.locator(".cdk-overlay-backdrop-showing").first();
@@ -855,18 +937,9 @@ async function fillAndSubmitPrompt(page, text, state) {
         [...document.querySelectorAll("img")].map((img) => img.src).filter(Boolean)
       )
       .catch(() => []);
-    for (const src of existingSrcs) state.seenUrls.add(src);
-    if (state.initialDownloadButtons == null) {
-      state.initialDownloadButtons = await page
-        .getByRole("button", { name: /Download/i })
-        .count()
-        .catch(() => 0);
-    }
-    if (state.initialGeneratedCount == null) {
-      state.initialGeneratedCount = await page
-        .locator('button[aria-label="Reuse prompt"]')
-        .count()
-        .catch(() => 0);
+    for (const src of existingSrcs) {
+      const base = normalizeAsbBase(src);
+      if (base) state.preSubmitAsbBases.add(base);
     }
     state.promptSubmitted = true;
   }
@@ -885,52 +958,16 @@ async function fillAndSubmitPrompt(page, text, state) {
   }
 }
 
-async function extractGeneratedTilesLightbox(page, state, bundle, expectedCount) {
-  await page.waitForTimeout(800);
+async function extractGeneratedTiles(context, page, state, bundle, expectedCount) {
+  await page.waitForTimeout(500);
 
-  const pageData = await page.evaluate(() => {
-    const reuseBtns = [...document.querySelectorAll('button[aria-label="Reuse prompt"]')];
-    const genTiles = reuseBtns.map((btn, genIdx) => {
-      let card = btn.parentElement;
-      for (let k = 0; k < 6 && card; k++) {
-        if (card.querySelector("img")) break;
-        card = card.parentElement;
-      }
-      const img = card ? card.querySelector("img") : null;
-      const cardBtns = card ? [...card.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") || "") : [];
-      const cardLabel = cardBtns.find((l) => l && !/favourite|reuse prompt|download|more options|animate/i.test(l)) || "";
-      return {
-        genIdx,
-        imgSrc: img ? img.src : "",
-        imgSrcPrefix: img ? img.src.slice(0, 80) : "",
-        cardLabel,
-      };
-    });
-
-    const chatAltByPrefix = {};
-    for (const img of document.querySelectorAll("img")) {
-      const alt = (img.getAttribute("alt") || "").trim();
-      if (!alt) continue;
-      if (/^Tile displaying a user's image$/i.test(alt)) continue;
-      if (/^Uploaded Image/i.test(alt)) continue;
-      const prefix = (img.src || "").slice(0, 80);
-      if (prefix && !chatAltByPrefix[prefix]) {
-        chatAltByPrefix[prefix] = alt;
-      }
-    }
-
-    return { genTiles, chatAltByPrefix };
-  });
-
-  const tiles = pageData.genTiles.map((t) => ({
-    ...t,
-    chatAlt: pageData.chatAltByPrefix[t.imgSrcPrefix] || "",
-  }));
+  const tiles = await discoverGeneratedTiles(page, state);
+  const remainingSlots = bundle.prompts.filter((p) => !state.capturedSlotIds.has(p.id));
 
   console.log(
-    `[flow-runner] Found ${tiles.length} generated tile(s) (with "Reuse prompt") — matching to ${bundle.prompts.length} target slot(s)...`
+    `[flow-runner] Found ${tiles.length} new generated tile(s) (with "Reuse prompt") — matching to ${remainingSlots.length} remaining slot(s)...`
   );
-  if (tiles.length === 0) return;
+  if (tiles.length === 0 || remainingSlots.length === 0) return;
 
   // Score each (tile, slot) pair by [label] bracket match + word overlap with prompt/label
   const tokenize = (s) =>
@@ -942,7 +979,7 @@ async function extractGeneratedTilesLightbox(page, state, bundle, expectedCount)
         .filter((w) => w.length >= 4)
     );
 
-  const slotTokens = bundle.prompts.map((p) => ({
+  const slotTokens = remainingSlots.map((p) => ({
     id: p.id,
     label: p.label || "",
     labelLower: (p.label || "").toLowerCase(),
@@ -979,102 +1016,144 @@ async function extractGeneratedTilesLightbox(page, state, bundle, expectedCount)
     if (usedTiles.has(p.ti) || usedSlots.has(p.si)) continue;
     usedTiles.add(p.ti);
     usedSlots.add(p.si);
-    assignments.push({ tile: tiles[p.ti], slot: bundle.prompts[p.si], score: p.score });
+    assignments.push({ tile: tiles[p.ti], slot: remainingSlots[p.si], score: p.score });
   }
 
-  // Fallback for any remaining unassigned slots/tiles in order
-  for (let ti = 0; ti < tiles.length && assignments.length < expectedCount; ti++) {
+  // Fallback for any remaining unassigned slots/tiles in visual order
+  for (let ti = 0; ti < tiles.length && assignments.length < remainingSlots.length; ti++) {
     if (usedTiles.has(ti)) continue;
-    const nextSi = bundle.prompts.findIndex((_, si) => !usedSlots.has(si));
+    const nextSi = remainingSlots.findIndex((_, si) => !usedSlots.has(si));
     if (nextSi === -1) break;
     usedTiles.add(ti);
     usedSlots.add(nextSi);
-    assignments.push({ tile: tiles[ti], slot: bundle.prompts[nextSi], score: 0 });
+    assignments.push({ tile: tiles[ti], slot: remainingSlots[nextSi], score: 0 });
   }
 
-  for (const { tile, slot, score } of assignments.slice(0, expectedCount)) {
-    state.currentSlotId = slot.id;
-    state.currentSlotLabel = slot.label;
-    state.currentSlotPrompt = slot.prompt;
-    const beforeCount = state.capturedImages.length;
-
+  for (let idx = 0; idx < assignments.length && state.capturedImages.length < expectedCount; idx++) {
+    const { tile, slot, score } = assignments[idx];
     console.log(
-      `[flow-runner] Extracting tile #${tile.genIdx + 1} (${tile.cardLabel || "untitled"}) -> slot ${slot.id} (score=${score})`
+      `[flow-runner] Extracting tile #${idx + 1} (${tile.cardLabel || "untitled"}) -> slot ${slot.id} (score=${score})`
     );
 
+    let saved = false;
+
+    // Primary path: direct full-res =s0 fetch via authenticated browser request context
     try {
-      const tileImg = page
-        .locator('button[aria-label="Reuse prompt"]')
-        .nth(tile.genIdx)
-        .locator("xpath=ancestor::*[.//img][1]//img")
-        .first();
-      await tileImg.scrollIntoViewIfNeeded().catch(() => {});
-      await tileImg.click({ timeout: 5000 });
-
-      // Wait up to 6s for lightbox full-res 1K JPEG passive response capture
-      const deadline = Date.now() + 6000;
-      while (state.capturedImages.length === beforeCount && Date.now() < deadline) {
-        await page.waitForTimeout(300);
-      }
-
-      // Fallback: visible "Download media" button inside the lightbox
-      if (state.capturedImages.length === beforeCount) {
-        const dlBtn = page.getByRole("button", { name: /Download media/i }).first();
-        if (await waitVisible(dlBtn, 2500)) {
-          const dlPromise = page.waitForEvent("download", { timeout: 8000 }).catch(() => null);
-          await dlBtn.click({ timeout: 3000 }).catch(() => {});
-          await page.waitForTimeout(350);
-          const menuItem = page
-            .getByRole("menuitem", { name: /1K\s*Original|Original\s*size|Original/i })
-            .or(page.getByText(/1K\s*Original\s*size|Original\s*size/i))
-            .first();
-          if (await waitVisible(menuItem, 1200)) {
-            await menuItem.click({ timeout: 2500 }).catch(() => {});
-          }
-          const dl = await dlPromise;
-          if (dl) {
-            const tmpFile = path.join(state.outDir, `dl-lb-${Date.now()}-${tile.genIdx}.bin`);
-            await dl.saveAs(tmpFile);
-            if (fs.existsSync(tmpFile)) {
-              const buf = fs.readFileSync(tmpFile);
-              fs.unlinkSync(tmpFile);
-              const lower = (dl.suggestedFilename() || "").toLowerCase();
-              const ext = lower.endsWith(".png") ? "png" : lower.endsWith(".webp") ? "webp" : "jpg";
-              state.recordBuffer(buf, ext, `lightbox-dl:${dl.suggestedFilename() || tile.genIdx}`);
-            }
+      const fullUrl = `${tile.baseAsbUrl}=s0`;
+      const res = await context.request.get(fullUrl, { timeout: 20000 });
+      if (res.ok()) {
+        const ct = (res.headers()["content-type"] || "").toLowerCase();
+        if (ct.startsWith("image/")) {
+          const buf = await res.body();
+          if (buf.length >= MIN_FULL_RES_BYTES) {
+            const ext = ct.includes("png") ? "png" : ct.includes("webp") ? "webp" : "jpg";
+            saved = state.recordTileBuffer(tile.baseAsbUrl, buf, ext, fullUrl, slot);
           }
         }
       }
     } catch (err) {
       console.warn(
-        `[flow-runner] Tile #${tile.genIdx + 1} extraction failed: ${err instanceof Error ? err.message : String(err)}`
+        `[flow-runner] Direct =s0 fetch failed for tile #${idx + 1}: ${err instanceof Error ? err.message : String(err)}`
       );
-    } finally {
-      const backBtn = page
-        .getByRole("button", { name: /Back button to go to previous page/i })
-        .first();
-      if (await waitVisible(backBtn, 2000)) {
-        await backBtn.click().catch(() => {});
-      } else if (page.url().includes("/edit/")) {
-        await page.goBack({ waitUntil: "domcontentloaded" }).catch(() => {});
+    }
+
+    // Fallback path: tile-scoped lightbox response capture or Download media button
+    if (!saved && !state.extractedAsbBases.has(tile.baseAsbUrl)) {
+      try {
+        const tileImg = page.locator(`img[src^="${tile.baseAsbUrl}"]`).first();
+        await tileImg.scrollIntoViewIfNeeded().catch(() => {});
+        const respPromise = page
+          .waitForResponse(
+            (r) =>
+              normalizeAsbBase(r.url()) === tile.baseAsbUrl &&
+              (r.headers()["content-type"] || "").toLowerCase().startsWith("image/") &&
+              !r.url().includes("=s512"),
+            { timeout: 8000 }
+          )
+          .catch(() => null);
+        await tileImg.click({ timeout: 5000 });
+
+        const resp = await respPromise;
+        if (resp) {
+          const ct = (resp.headers()["content-type"] || "").toLowerCase();
+          const buf = await resp.body().catch(() => null);
+          if (buf && buf.length >= MIN_FULL_RES_BYTES) {
+            const ext = ct.includes("png") ? "png" : ct.includes("webp") ? "webp" : "jpg";
+            saved = state.recordTileBuffer(tile.baseAsbUrl, buf, ext, resp.url(), slot);
+          }
+        }
+
+        if (!saved) {
+          const dlBtn = page.getByRole("button", { name: /Download media/i }).first();
+          if (await waitVisible(dlBtn, 2500)) {
+            const dlPromise = page.waitForEvent("download", { timeout: 8000 }).catch(() => null);
+            await dlBtn.click({ timeout: 3000 }).catch(() => {});
+            await page.waitForTimeout(350);
+            const menuItem = page
+              .getByRole("menuitem", { name: /1K\s*Original|Original\s*size|Original/i })
+              .or(page.getByText(/1K\s*Original\s*size|Original\s*size/i))
+              .first();
+            if (await waitVisible(menuItem, 1200)) {
+              await menuItem.click({ timeout: 2500 }).catch(() => {});
+            }
+            const dl = await dlPromise;
+            if (dl) {
+              const tmpFile = path.join(state.outDir, `dl-lb-${Date.now()}-${idx}.bin`);
+              await dl.saveAs(tmpFile);
+              if (fs.existsSync(tmpFile)) {
+                const buf = fs.readFileSync(tmpFile);
+                fs.unlinkSync(tmpFile);
+                const lower = (dl.suggestedFilename() || "").toLowerCase();
+                const ext = lower.endsWith(".png") ? "png" : lower.endsWith(".webp") ? "webp" : "jpg";
+                saved = state.recordTileBuffer(
+                  tile.baseAsbUrl,
+                  buf,
+                  ext,
+                  `lightbox-dl:${dl.suggestedFilename() || idx}`,
+                  slot
+                );
+              }
+            }
+          }
+        }
+      } catch (err) {
+        console.warn(
+          `[flow-runner] Tile #${idx + 1} lightbox fallback failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+      } finally {
+        if (page.url().includes("/edit/")) {
+          const backBtn = page
+            .getByRole("button", { name: /Back button to go to previous page/i })
+            .first();
+          if (await waitVisible(backBtn, 2000)) {
+            await backBtn.click().catch(() => {});
+          } else {
+            await page.goBack({ waitUntil: "domcontentloaded" }).catch(() => {});
+          }
+          await page
+            .locator('button[aria-label="Reuse prompt"]')
+            .first()
+            .waitFor({ state: "attached", timeout: 6000 })
+            .catch(() => {});
+          await page.waitForTimeout(350);
+        }
       }
-      await page
-        .locator('button[aria-label="Reuse prompt"]')
-        .first()
-        .waitFor({ state: "attached", timeout: 6000 })
-        .catch(() => {});
-      await page.waitForTimeout(350);
     }
   }
 }
 
-async function waitForImagesWithCancel(page, state, targetCount, maxWaitMs, opts, taskId) {
+async function waitForImagesWithCancel(page, state, targetTotalCount, maxWaitMs, opts, taskId) {
   const start = Date.now();
   let lastPoll = 0;
   let stableNewTilesSince = 0;
+  let partialStableSince = 0;
+  let lastPartialCount = 0;
   state.autoConfirmed = Boolean(state.autoConfirmed);
 
-  while (state.capturedImages.length < targetCount && Date.now() - start < maxWaitMs) {
+  const neededNew = Math.max(0, targetTotalCount - state.capturedImages.length);
+  if (neededNew === 0) return { cancelled: false };
+
+  while (Date.now() - start < maxWaitMs) {
     if (taskId && Date.now() - lastPoll >= CANCEL_POLL_INTERVAL_MS) {
       lastPoll = Date.now();
       if (await isTaskCancelled(opts.server, taskId)) {
@@ -1082,29 +1161,48 @@ async function waitForImagesWithCancel(page, state, targetCount, maxWaitMs, opts
       }
     }
 
-    const currentGenCount = await page
-      .locator('button[aria-label="Reuse prompt"]')
-      .count()
-      .catch(() => 0);
-    const newGenCount = Math.max(0, currentGenCount - (state.initialGeneratedCount || 0));
+    const newTiles = await discoverGeneratedTiles(page, state).catch(() => []);
+    const newGenCount = newTiles.length;
 
-    if (newGenCount >= targetCount) {
+    if (newGenCount >= neededNew) {
+      partialStableSince = 0;
       if (stableNewTilesSince === 0) {
         stableNewTilesSince = Date.now();
-      } else if (Date.now() - stableNewTilesSince >= 6000) {
+      } else if (Date.now() - stableNewTilesSince >= 3500) {
         console.log(
-          `[flow-runner] Detected ${newGenCount} generated tile(s) (target ${targetCount}) — extracting full-res 1K images...`
+          `[flow-runner] Detected ${newGenCount} generated tile(s) (target ${neededNew}) — extracting full-res 1K images...`
         );
         break;
       }
+    } else if (newGenCount > 0) {
+      stableNewTilesSince = 0;
+      const goodRespVisible = await page
+        .getByRole("button", { name: /Good response/i })
+        .first()
+        .isVisible()
+        .catch(() => false);
+      const stopBtnVisible = await page
+        .getByRole("button", { name: /Stop/i })
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (goodRespVisible && !stopBtnVisible && newGenCount === lastPartialCount) {
+        if (partialStableSince === 0) {
+          partialStableSince = Date.now();
+        } else if (Date.now() - partialStableSince >= 12000) {
+          console.log(
+            `[flow-runner] Flow settled with ${newGenCount}/${neededNew} generated tile(s) — extracting now for top-up...`
+          );
+          break;
+        }
+      } else {
+        lastPartialCount = newGenCount;
+        partialStableSince = 0;
+      }
     } else {
       stableNewTilesSince = 0;
-      if (
-        !state.autoConfirmed &&
-        Date.now() - start >= 15000 &&
-        newGenCount === 0 &&
-        state.capturedImages.length === 0
-      ) {
+      partialStableSince = 0;
+      if (!state.autoConfirmed && Date.now() - start >= 15000) {
         const goodRespVisible = await page
           .getByRole("button", { name: /Good response/i })
           .first()
@@ -1121,7 +1219,7 @@ async function waitForImagesWithCancel(page, state, targetCount, maxWaitMs, opts
           try {
             await fillAndSubmitPrompt(
               page,
-              `Use all uploaded images together (Uploaded Image 1 is the primary reference photo). Do not ask any questions — immediately generate all ${targetCount} standalone full-frame Etsy listing images now.`,
+              `Use all uploaded images together (Uploaded Image 1 is the primary reference photo). Do not ask any questions — immediately generate all ${neededNew} standalone full-frame Etsy listing images now.`,
               state
             );
           } catch (err) {
@@ -1292,19 +1390,19 @@ async function runProductInTab(context, existingPage, productId, opts) {
     const state = {
       outDir,
       promptSubmitted: false,
-      initialDownloadButtons: null,
-      initialGeneratedCount: null,
-      currentSlotId: null,
-      currentSlotLabel: null,
-      currentSlotPrompt: null,
+      preSubmitAsbBases: new Set(),
+      extractedAsbBases: new Set(),
+      capturedSlotIds: new Set(),
       capturedImages: [],
-      seenUrls: new Set(),
       seenHashes: initialRefHashes,
-      recordBuffer(buf, ext, sourceLabel) {
+      recordTileBuffer(baseAsbUrl, buf, ext, sourceLabel, slot) {
         if (!buf || buf.length < MIN_FULL_RES_BYTES) return false;
+        if (baseAsbUrl && this.extractedAsbBases.has(baseAsbUrl)) return false;
         const hash = sha256(buf);
         if (this.seenHashes.has(hash)) return false;
         this.seenHashes.add(hash);
+        if (baseAsbUrl) this.extractedAsbBases.add(baseAsbUrl);
+        if (slot?.id) this.capturedSlotIds.add(slot.id);
         const filePath = path.join(
           this.outDir,
           `flow-${String(this.capturedImages.length + 1).padStart(2, "0")}.${ext}`
@@ -1315,67 +1413,30 @@ async function runProductInTab(context, existingPage, productId, opts) {
           source: sourceLabel,
           bytes: buf.length,
           hash,
-          slotId: this.currentSlotId || null,
-          slotLabel: this.currentSlotLabel || null,
-          slotPrompt: this.currentSlotPrompt || null,
+          baseAsbUrl: baseAsbUrl || null,
+          slotId: slot?.id || null,
+          slotLabel: slot?.label || null,
+          slotPrompt: slot?.prompt || null,
         });
         console.log(
-          `[flow-runner] [${productId}] Captured image #${this.capturedImages.length} (${Math.round(buf.length / 1024)} KB, ${ext}, slot=${this.currentSlotId || "auto"})`
+          `[flow-runner] [${productId}] Captured image #${this.capturedImages.length} (${Math.round(buf.length / 1024)} KB, ${ext}, slot=${slot?.id || "auto"})`
         );
         return true;
       },
     };
 
-    page.on("response", async (res) => {
-      try {
-        const url = res.url();
-        const ct = (res.headers()["content-type"] || "").toLowerCase();
-        if (!ct.startsWith("image/jpeg") && !ct.startsWith("image/png")) return;
-        if (!state.promptSubmitted) return;
-        const isPrimaryFlowHost =
-          url.includes("flow-content.google") || url.includes("flow.google.com/asb/");
-        const isPostSubmitCdn =
-          state.promptSubmitted &&
-          (url.includes("storage.googleapis.com") || url.includes("lh3.googleusercontent.com"));
-        if (!isPrimaryFlowHost && !isPostSubmitCdn) return;
-        if (url.includes("=s512")) return;
-        if (state.seenUrls.has(url)) return;
-        const body = await res.body();
-        if (body.length < MIN_FULL_RES_BYTES) return;
-        state.seenUrls.add(url);
-        const ext = ct.includes("png") ? "png" : "jpg";
-        state.recordBuffer(body, ext, url);
-      } catch {
-        // ignore aborted/streamed responses
-      }
-    });
-
     if (harvestProjectUrl) {
       projectUrl = harvestProjectUrl;
       console.log(`[flow-runner] [${productId}] Fast-harvest mode -> ${harvestProjectUrl}`);
       await page.goto(harvestProjectUrl, { waitUntil: "domcontentloaded", timeout: 45000 });
-      await page.waitForTimeout(4500);
-      const refSrcs = await page
-        .evaluate(() => {
-          const urls = [];
-          for (const img of document.querySelectorAll("img")) {
-            let card = img.parentElement;
-            let hasReuse = false;
-            for (let k = 0; k < 6 && card; k++) {
-              if (card.querySelector('button[aria-label="Reuse prompt"]')) {
-                hasReuse = true;
-                break;
-              }
-              card = card.parentElement;
-            }
-            if (!hasReuse && img.src) urls.push(img.src);
-          }
-          return urls;
-        })
-        .catch(() => []);
-      for (const u of refSrcs) state.seenUrls.add(u);
+      await page
+        .locator('button[aria-label="Reuse prompt"]')
+        .first()
+        .waitFor({ state: "attached", timeout: 15000 })
+        .catch(() => {});
+      await page.waitForTimeout(2000);
       state.promptSubmitted = true;
-      await extractGeneratedTilesLightbox(page, state, bundle, expectedCount);
+      await extractGeneratedTiles(context, page, state, bundle, expectedCount);
     } else {
       if (!preWarmed) {
         if (!page.url().includes("flow.google.com")) {
@@ -1492,15 +1553,14 @@ async function runProductInTab(context, existingPage, productId, opts) {
         };
       }
 
-      // 6. Extract full-res 1K images via /edit/<id> lightbox
+      // 6. Extract full-res =s0 images directly for each newly generated tile
       if (state.capturedImages.length < expectedCount) {
-        await extractGeneratedTilesLightbox(page, state, bundle, expectedCount);
+        await extractGeneratedTiles(context, page, state, bundle, expectedCount);
       }
 
       // 7. 5/5 Auto Top-Up (1 retry) if we captured some but not all expected slots
       if (state.capturedImages.length > 0 && state.capturedImages.length < expectedCount) {
-        const capturedSlotIds = new Set(state.capturedImages.map((img) => img.slotId).filter(Boolean));
-        const missingPrompts = bundle.prompts.filter((p) => !capturedSlotIds.has(p.id));
+        const missingPrompts = bundle.prompts.filter((p) => !state.capturedSlotIds.has(p.id));
         if (missingPrompts.length > 0 && !(await isTaskCancelled(opts.server, taskId))) {
           console.log(
             `[flow-runner] [${productId}] Auto top-up: requesting ${missingPrompts.length} missing slot(s): ${missingPrompts.map((p) => p.label).join(", ")}`
@@ -1527,7 +1587,7 @@ async function runProductInTab(context, existingPage, productId, opts) {
             }
 
             if (state.capturedImages.length < expectedCount) {
-              await extractGeneratedTilesLightbox(page, state, bundle, expectedCount);
+              await extractGeneratedTiles(context, page, state, bundle, expectedCount);
             }
           } catch (err) {
             console.warn(
@@ -1565,8 +1625,14 @@ async function runProductInTab(context, existingPage, productId, opts) {
       };
     }
 
-    // 8. Import & Sharp-scrub directly into Open Etsy Studio
-    const scenes = state.capturedImages.slice(0, expectedCount).map((img, i) => ({
+    // 8. Order scenes by slot blueprint & Sharp-scrub directly into Open Etsy Studio
+    const slotOrderIndex = new Map(bundle.prompts.map((p, idx) => [p.id, idx]));
+    const orderedCaptured = [...state.capturedImages].sort((a, b) => {
+      const ia = a.slotId && slotOrderIndex.has(a.slotId) ? slotOrderIndex.get(a.slotId) : 999;
+      const ib = b.slotId && slotOrderIndex.has(b.slotId) ? slotOrderIndex.get(b.slotId) : 999;
+      return ia - ib;
+    });
+    const scenes = orderedCaptured.slice(0, expectedCount).map((img, i) => ({
       filePath: img.filePath,
       presetKey: img.slotId || bundle.prompts[i]?.id || `scene-${i + 1}`,
       prompt:
@@ -1586,7 +1652,9 @@ async function runProductInTab(context, existingPage, productId, opts) {
       { encoding: "utf8" }
     );
     const imported = JSON.parse(cliOut);
-    const missingSlots = bundle.prompts.slice(state.capturedImages.length).map((p) => p.id);
+    const missingSlots = bundle.prompts
+      .filter((p) => !state.capturedSlotIds.has(p.id))
+      .map((p) => p.id);
     const status = missingSlots.length === 0 ? "ok" : "partial";
     const durationSec = Math.round((Date.now() - startedAt) / 1000);
 
