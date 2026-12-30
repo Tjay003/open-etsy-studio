@@ -18,6 +18,14 @@ export type TaskStatus =
   | "completed"
   | "failed"
   | "cancelled";
+
+export interface TaskStageEvent {
+  stage: string;
+  status: "started" | "done" | "warn" | "failed" | "info";
+  note: string;
+  metrics?: Record<string, string | number | boolean | null>;
+  ts: string;
+}
 export type ReviewStatus = "needs_review" | "approved" | "rejected";
 export type EvidenceKind =
   | "supplier_fact"

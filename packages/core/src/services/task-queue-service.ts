@@ -1,7 +1,7 @@
 import type { StudioDb } from "../db/client.js";
 import { withTransaction } from "../db/client.js";
 import { newId, nowIso, safeJsonParse, type AgentTaskRow } from "../db/schema.js";
-import type { TaskKind, TaskStatus } from "../domain/etsy-rules.js";
+import type { TaskKind, TaskStageEvent, TaskStatus } from "../domain/etsy-rules.js";
 import { ConflictError, NotFoundError, ValidationError } from "../errors.js";
 
 export interface AgentTask {
@@ -15,6 +15,7 @@ export interface AgentTask {
   payload: Record<string, unknown>;
   result: Record<string, unknown> | null;
   error_message: string | null;
+  stage_log: TaskStageEvent[];
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
@@ -36,15 +37,32 @@ export interface EnqueueTaskInput {
   progressMessage?: string;
 }
 
+export type TaskStageEventInput = Omit<TaskStageEvent, "ts"> & { ts?: string };
+
+const MAX_STAGE_LOG_EVENTS = 60;
+
+function appendStageLog(
+  current: readonly TaskStageEvent[],
+  event: TaskStageEvent
+): TaskStageEvent[] {
+  const next = [...current, event];
+  return next.length > MAX_STAGE_LOG_EVENTS
+    ? next.slice(next.length - MAX_STAGE_LOG_EVENTS)
+    : next;
+}
+
 export interface UpdateTaskInput {
   status?: TaskStatus;
   progressPercent?: number;
   progressMessage?: string;
   result?: Record<string, unknown> | null;
   errorMessage?: string | null;
+  stageEvent?: TaskStageEventInput;
+  allowOverwriteCancelled?: boolean;
 }
 
 function mapTaskRow(row: AgentTaskRow): AgentTask {
+  const parsedLog = safeJsonParse<unknown>(row.stage_log_json, []);
   return {
     id: row.id,
     shop_id: row.shop_id,
@@ -58,6 +76,7 @@ function mapTaskRow(row: AgentTaskRow): AgentTask {
       ? safeJsonParse<Record<string, unknown> | null>(row.result_json, null)
       : null,
     error_message: row.error_message,
+    stage_log: Array.isArray(parsedLog) ? (parsedLog as TaskStageEvent[]) : [],
     created_at: row.created_at,
     started_at: row.started_at,
     completed_at: row.completed_at,
@@ -146,14 +165,21 @@ export function claimTask(db: StudioDb, taskId: string): AgentTask {
       throw new ConflictError(`Task ${taskId} is ${existing.status}, not queued`);
     }
     const now = nowIso();
+    const nextStageLog = appendStageLog(existing.stage_log, {
+      stage: "claim",
+      status: "done",
+      note: "Task claimed by worker.",
+      ts: now,
+    });
     db.prepare(
       `UPDATE agent_tasks
        SET status = 'processing',
            progress_percent = MAX(progress_percent, 5),
            progress_message = CASE WHEN progress_message = 'Queued for connected agent.' OR progress_message = '' THEN 'Claimed by agent.' ELSE progress_message END,
+           stage_log_json = ?,
            started_at = COALESCE(started_at, ?)
        WHERE id = ? AND status = 'queued'`
-    ).run(now, taskId);
+    ).run(JSON.stringify(nextStageLog), now, taskId);
     return getTask(db, taskId)!;
   });
 }
@@ -191,6 +217,25 @@ export function updateTask(
   const existing = getTask(db, taskId);
   if (!existing) throw new NotFoundError("Task");
 
+  const now = nowIso();
+  if (
+    existing.status === "cancelled" &&
+    !patch.allowOverwriteCancelled &&
+    patch.status !== "cancelled"
+  ) {
+    const guardedLog = appendStageLog(existing.stage_log, {
+      stage: "cancel-guard",
+      status: "info",
+      note: "Ignored worker update after user cancellation.",
+      ts: now,
+    });
+    db.prepare("UPDATE agent_tasks SET stage_log_json = ? WHERE id = ?").run(
+      JSON.stringify(guardedLog),
+      taskId
+    );
+    return getTask(db, taskId)!;
+  }
+
   const nextStatus: TaskStatus = patch.status ?? existing.status;
   const nextPercent =
     patch.progressPercent !== undefined
@@ -206,8 +251,13 @@ export function updateTask(
     patch.result !== undefined ? patch.result : existing.result;
   const nextError =
     patch.errorMessage !== undefined ? patch.errorMessage : existing.error_message;
+  const nextStageLog = patch.stageEvent
+    ? appendStageLog(existing.stage_log, {
+        ...patch.stageEvent,
+        ts: patch.stageEvent.ts ?? now,
+      })
+    : existing.stage_log;
 
-  const now = nowIso();
   const startedAt =
     existing.started_at ??
     (nextStatus === "processing" || nextStatus === "completed" ? now : null);
@@ -225,6 +275,7 @@ export function updateTask(
       progress_message = ?,
       result_json = ?,
       error_message = ?,
+      stage_log_json = ?,
       started_at = ?,
       completed_at = ?
     WHERE id = ?`
@@ -234,12 +285,100 @@ export function updateTask(
     nextMessage,
     nextResult === null ? null : JSON.stringify(nextResult),
     nextError,
+    JSON.stringify(nextStageLog),
     startedAt,
     completedAt,
     taskId
   );
 
   return getTask(db, taskId)!;
+}
+
+export function appendTaskStageEvent(
+  db: StudioDb,
+  taskId: string,
+  event: TaskStageEventInput
+): AgentTask {
+  const existing = getTask(db, taskId);
+  if (!existing) throw new NotFoundError("Task");
+  const now = nowIso();
+  const nextStageLog = appendStageLog(existing.stage_log, {
+    ...event,
+    ts: event.ts ?? now,
+  });
+  db.prepare("UPDATE agent_tasks SET stage_log_json = ? WHERE id = ?").run(
+    JSON.stringify(nextStageLog),
+    taskId
+  );
+  return getTask(db, taskId)!;
+}
+
+export function isTaskCancelled(db: StudioDb, taskId: string): boolean {
+  const row = db
+    .prepare("SELECT status FROM agent_tasks WHERE id = ?")
+    .get(taskId) as { status: string } | undefined;
+  return row?.status === "cancelled";
+}
+
+function parseValidEpoch(ts: string | null | undefined): number {
+  if (!ts) return Number.NaN;
+  const epoch = Date.parse(ts);
+  return Number.isFinite(epoch) ? epoch : Number.NaN;
+}
+
+export function reapStaleProcessingTasks(
+  db: StudioDb,
+  maxAgeMs = 10 * 60 * 1000
+): AgentTask[] {
+  const rows = db
+    .prepare("SELECT * FROM agent_tasks WHERE status = 'processing'")
+    .all() as unknown as AgentTaskRow[];
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const recovered: AgentTask[] = [];
+
+  for (const row of rows) {
+    const task = mapTaskRow(row);
+    const lastStageTs =
+      task.stage_log.length > 0
+        ? task.stage_log[task.stage_log.length - 1]?.ts
+        : undefined;
+    const candidates = [
+      parseValidEpoch(lastStageTs),
+      parseValidEpoch(task.started_at),
+      parseValidEpoch(task.created_at),
+    ].filter((value) => Number.isFinite(value));
+    if (candidates.length === 0) continue;
+
+    const lastActivityMs = Math.max(...candidates);
+    if (nowMs - lastActivityMs > maxAgeMs) {
+      const nextStageLog = appendStageLog(task.stage_log, {
+        stage: "watchdog",
+        status: "failed",
+        note: "Task exceeded inactivity threshold and was auto-failed.",
+        ts: now,
+      });
+      db.prepare(
+        `UPDATE agent_tasks SET
+          status = 'failed',
+          error_message = ?,
+          progress_message = ?,
+          stage_log_json = ?,
+          completed_at = ?
+        WHERE id = ? AND status = 'processing'`
+      ).run(
+        "Timed out without worker progress (auto-recovered by stale watchdog).",
+        "Auto-recovered after inactivity timeout.",
+        JSON.stringify(nextStageLog),
+        now,
+        task.id
+      );
+      const updated = getTask(db, task.id);
+      if (updated) recovered.push(updated);
+    }
+  }
+
+  return recovered;
 }
 
 export function cancelAllQueuedTasks(

@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   payload_json TEXT NOT NULL DEFAULT '{}',
   result_json TEXT,
   error_message TEXT,
+  stage_log_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   started_at TEXT,
   completed_at TEXT
@@ -146,6 +147,7 @@ function ensureColumns(db: DatabaseSync): void {
     { table: "shops", column: "next_item_number", ddl: "INTEGER NOT NULL DEFAULT 1" },
     { table: "products", column: "last_synced_at", ddl: "TEXT" },
     { table: "listing_drafts", column: "evidence_json", ddl: "TEXT NOT NULL DEFAULT '[]'" },
+    { table: "agent_tasks", column: "stage_log_json", ddl: "TEXT NOT NULL DEFAULT '[]'" },
   ];
 
   const cache = new Map<string, Set<string>>();
@@ -313,6 +315,7 @@ export interface AgentTaskRow {
   payload_json: string;
   result_json: string | null;
   error_message: string | null;
+  stage_log_json: string;
   created_at: string;
   started_at: string | null;
   completed_at: string | null;

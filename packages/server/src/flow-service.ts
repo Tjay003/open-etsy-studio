@@ -1,0 +1,810 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  buildFlowAgentBrief,
+  claimTask,
+  getProductDetail,
+  getTask,
+  NotFoundError,
+  resolveEffectiveSceneSlots,
+  updateTask,
+  type AgentTask,
+  type AssetStore,
+  type StudioDb,
+} from "@open-etsy-studio/core";
+import type { StudioSseBus } from "./sse.js";
+
+export interface FlowConfigInput {
+  model?: string;
+  ratio?: string;
+  outputs?: number;
+  resolution?: string;
+  thinking?: string;
+  concurrency?: number;
+  timeoutSec?: number;
+  browser?: string;
+}
+
+export interface FlowManifestRefFile {
+  name: string;
+  role: "main" | "extra";
+  absPath: string;
+}
+
+export interface FlowManifestTemplateFile {
+  slotId: string;
+  slotLabel: string;
+  filename: string;
+  absPath: string;
+}
+
+export interface FlowManifestPromptItem {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export interface FlowManifest {
+  productId: string;
+  itemNumber: number;
+  title: string;
+  refFiles: FlowManifestRefFile[];
+  templateFiles: FlowManifestTemplateFile[];
+  prompts: FlowManifestPromptItem[];
+  existingSlotKeys: string[];
+  missingSlotIds: string[];
+  targetSlotIds: string[];
+  allInOnePrompt: string;
+  missingSlotsPrompt: string;
+  videoPrompt: string;
+}
+
+export interface FlowStatusInfo {
+  browserFound: boolean;
+  browserName: string | null;
+  browserPath: string | null;
+  profileDir: string;
+  profileInitialized: boolean;
+  cookiesFound: boolean;
+  loginInProgress: boolean;
+  activeTaskIds: string[];
+}
+
+export interface FlowServiceOptions {
+  db: StudioDb;
+  assetStore: AssetStore;
+  dataDir: string;
+  sseBus: StudioSseBus;
+  repoRoot: string;
+}
+
+export interface RunFlowTasksInput {
+  tasks: AgentTask[];
+  flowConfig?: FlowConfigInput;
+  onlyMissingSlots?: boolean;
+  serverUrl: string;
+}
+
+export interface FlowService {
+  getStatus(): FlowStatusInfo;
+  launchLogin(): { ok: boolean; alreadyRunning: boolean; status: FlowStatusInfo };
+  runFlowTasks(input: RunFlowTasksInput): {
+    started: boolean;
+    taskIds: string[];
+    pid?: number;
+  };
+  cancelTask(taskId: string): boolean;
+  close(): void;
+}
+
+interface FlowRunnerItemResult {
+  productId: string;
+  taskId: string | null;
+  projectUrl: string | null;
+  capturedCount: number;
+  expectedCount: number;
+  importedCount: number;
+  allCleanVerified: boolean;
+  missingSlots: string[];
+  durationSec: number;
+  status: string;
+  error: string | null;
+}
+
+interface FlowRunnerResultPayload {
+  ok: boolean;
+  status: string;
+  results?: FlowRunnerItemResult[];
+  error?: string;
+}
+
+interface ActiveFlowBatch {
+  child: ChildProcess;
+  taskIds: Set<string>;
+  cancelledIds: Set<string>;
+}
+
+function extFromAssetPath(relPath: string): string {
+  const ext = path.extname(relPath).replace(/^\./, "").toLowerCase();
+  if (ext === "jpeg") return "jpg";
+  if (ext === "jpg" || ext === "png" || ext === "webp") return ext;
+  return "jpg";
+}
+
+function safeFileSlug(raw: string): string {
+  const slug = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return slug || "item";
+}
+
+function detectBrowserLocal(): {
+  found: boolean;
+  name: string | null;
+  path: string | null;
+} {
+  const candidates: Array<{ name: string; path: string }> =
+    process.platform === "win32"
+      ? [
+          {
+            name: "Google Chrome",
+            path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+          },
+          {
+            name: "Google Chrome",
+            path: "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+          },
+          {
+            name: "Brave",
+            path: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+          },
+          {
+            name: "Microsoft Edge",
+            path: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+          },
+        ]
+      : process.platform === "darwin"
+        ? [
+            {
+              name: "Google Chrome",
+              path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            },
+            {
+              name: "Brave",
+              path: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            },
+            {
+              name: "Microsoft Edge",
+              path: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            },
+          ]
+        : [
+            { name: "Google Chrome", path: "/usr/bin/google-chrome" },
+            { name: "Chromium", path: "/usr/bin/chromium" },
+            { name: "Chromium", path: "/usr/bin/chromium-browser" },
+            { name: "Brave", path: "/usr/bin/brave-browser" },
+          ];
+
+  const found = candidates.find((c) => fs.existsSync(c.path));
+  if (!found) {
+    return { found: false, name: null, path: null };
+  }
+  return { found: true, name: found.name, path: found.path };
+}
+
+function checkProfileCookies(profileDir: string): {
+  profileInitialized: boolean;
+  cookiesFound: boolean;
+} {
+  if (!fs.existsSync(profileDir)) {
+    return { profileInitialized: false, cookiesFound: false };
+  }
+  const cookiesNetwork = path.join(profileDir, "Default", "Network", "Cookies");
+  const cookiesLegacy = path.join(profileDir, "Default", "Cookies");
+  const cookiesFound =
+    fs.existsSync(cookiesNetwork) || fs.existsSync(cookiesLegacy);
+  return { profileInitialized: true, cookiesFound };
+}
+
+/**
+ * Local helper computing enabled scene slot IDs not yet covered by approved variants.
+ * Variants with explicit preset_key cover matching slots; approved variants with null/empty
+ * preset_key cover remaining slots positionally.
+ */
+function computeMissingSlotIdsLocal(
+  enabledSlotIds: readonly string[],
+  variants: ReadonlyArray<{ approved: boolean; preset_key?: string | null }>
+): string[] {
+  const enabledSet = new Set(enabledSlotIds);
+  const covered = new Set<string>();
+  let positionalApprovedCount = 0;
+
+  for (const variant of variants) {
+    if (!variant.approved) continue;
+    const key = variant.preset_key?.trim() || "";
+    if (key && enabledSet.has(key)) {
+      covered.add(key);
+    } else if (!key) {
+      positionalApprovedCount += 1;
+    }
+  }
+
+  const remaining = enabledSlotIds.filter((id) => !covered.has(id));
+  if (positionalApprovedCount <= 0) return remaining;
+  return remaining.slice(positionalApprovedCount);
+}
+
+function parsePromptPackList(rawPrompts: unknown): FlowManifestPromptItem[] {
+  const promptList: FlowManifestPromptItem[] = [];
+  if (Array.isArray(rawPrompts)) {
+    rawPrompts.forEach((entry, idx) => {
+      const obj = (entry ?? {}) as Record<string, unknown>;
+      promptList.push({
+        id:
+          typeof obj.slotId === "string"
+            ? obj.slotId
+            : typeof obj.id === "string"
+              ? obj.id
+              : `slot-${idx + 1}`,
+        label: typeof obj.label === "string" ? obj.label : `Scene ${idx + 1}`,
+        prompt: typeof obj.prompt === "string" ? obj.prompt : JSON.stringify(obj),
+      });
+    });
+  } else if (rawPrompts && typeof rawPrompts === "object") {
+    const rec = rawPrompts as Record<string, unknown>;
+    const arr = Array.isArray(rec.prompts)
+      ? rec.prompts
+      : Array.isArray(rec.scenes)
+        ? rec.scenes
+        : Array.isArray(rec.slots)
+          ? rec.slots
+          : null;
+    if (arr) {
+      arr.forEach((entry, idx) => {
+        const obj = (entry ?? {}) as Record<string, unknown>;
+        promptList.push({
+          id:
+            typeof obj.slotId === "string"
+              ? obj.slotId
+              : typeof obj.id === "string"
+                ? obj.id
+                : `slot-${idx + 1}`,
+          label: typeof obj.label === "string" ? obj.label : `Scene ${idx + 1}`,
+          prompt:
+            typeof obj.prompt === "string" ? obj.prompt : JSON.stringify(obj),
+        });
+      });
+    }
+  }
+  return promptList;
+}
+
+export function buildFlowManifest(
+  db: StudioDb,
+  assetStore: AssetStore,
+  productId: string,
+  onlySlotIds?: string[]
+): FlowManifest {
+  const detail = getProductDetail(db, productId, { assetStore });
+  if (!detail) throw new NotFoundError("Product");
+
+  const productTitle = detail.latestDraft?.title || detail.product.title;
+  const refFiles: FlowManifestRefFile[] = [];
+
+  const refImage =
+    detail.images.find((i) => i.id === detail.product.reference_image_id) ??
+    detail.images[0] ??
+    null;
+
+  if (refImage?.local_path && assetStore.assetExists(refImage.local_path)) {
+    const ext = extFromAssetPath(refImage.local_path);
+    refFiles.push({
+      name: `00-reference-main.${ext}`,
+      role: "main",
+      absPath: assetStore.resolvePath(refImage.local_path),
+    });
+  }
+
+  const extraRefs = detail.images
+    .filter(
+      (i) =>
+        i.id !== refImage?.id &&
+        Boolean(i.local_path) &&
+        assetStore.assetExists(i.local_path!)
+    )
+    .slice(0, 3);
+
+  extraRefs.forEach((img, idx) => {
+    if (!img.local_path) return;
+    const ext = extFromAssetPath(img.local_path);
+    refFiles.push({
+      name: `0${idx + 1}-reference-extra.${ext}`,
+      role: "extra",
+      absPath: assetStore.resolvePath(img.local_path),
+    });
+  });
+
+  const shopSlots = resolveEffectiveSceneSlots(detail.shop.scene_slots);
+  const templateFiles: FlowManifestTemplateFile[] = [];
+  for (const slot of shopSlots) {
+    if (slot.templateImageKey && assetStore.assetExists(slot.templateImageKey)) {
+      const ext = extFromAssetPath(slot.templateImageKey);
+      const safeBase = safeFileSlug(slot.templateImageName || slot.id);
+      const filename = `templates/${slot.id}-${safeBase}.${ext}`;
+      templateFiles.push({
+        slotId: slot.id,
+        slotLabel: slot.label,
+        filename,
+        absPath: assetStore.resolvePath(slot.templateImageKey),
+      });
+    }
+  }
+
+  let promptList = parsePromptPackList(detail.promptPack?.prompts);
+  if (promptList.length === 0) {
+    promptList = shopSlots.map((slot) => ({
+      id: slot.id,
+      label: slot.label,
+      prompt:
+        slot.prompt.trim() ||
+        detail.shop.scene_design_theme.trim() ||
+        `Clean editorial Etsy listing photo: ${slot.label}.`,
+    }));
+  }
+
+  const approvedVariants = detail.variants.filter((v) => v.approved);
+  const existingSlotKeys = approvedVariants
+    .map((v) => v.preset_key?.trim() || "")
+    .filter((k) => k.length > 0);
+
+  const enabledSlotIds = shopSlots.map((s) => s.id);
+  const missingSlotIds = computeMissingSlotIdsLocal(
+    enabledSlotIds,
+    detail.variants
+  );
+
+  const normalizedOnly = (onlySlotIds ?? [])
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  const targetSlotIds =
+    normalizedOnly.length > 0 ? normalizedOnly : missingSlotIds;
+
+  const slotTemplates = templateFiles.map((t) => ({
+    slotLabel: t.slotLabel,
+    filename: t.filename,
+  }));
+
+  const brief = buildFlowAgentBrief({
+    productTitle,
+    prompts: promptList,
+    slotTemplates,
+  });
+
+  let missingSlotsPrompt = "";
+  if (targetSlotIds.length > 0) {
+    const targetSet = new Set(targetSlotIds);
+    let targetPrompts = promptList.filter((p) => targetSet.has(p.id));
+    if (targetPrompts.length === 0) {
+      targetPrompts = shopSlots
+        .filter((s) => targetSet.has(s.id))
+        .map((s) => ({
+          id: s.id,
+          label: s.label,
+          prompt:
+            s.prompt.trim() ||
+            detail.shop.scene_design_theme.trim() ||
+            `Clean editorial Etsy listing photo: ${s.label}.`,
+        }));
+    }
+    if (targetPrompts.length > 0) {
+      const targetTemplates = templateFiles
+        .filter((t) => targetSet.has(t.slotId))
+        .map((t) => ({ slotLabel: t.slotLabel, filename: t.filename }));
+      missingSlotsPrompt = buildFlowAgentBrief({
+        productTitle,
+        prompts: targetPrompts,
+        slotTemplates: targetTemplates,
+      }).allInOnePrompt;
+    }
+  }
+
+  return {
+    productId: detail.product.id,
+    itemNumber: detail.product.item_number,
+    title: productTitle,
+    refFiles,
+    templateFiles,
+    prompts: promptList,
+    existingSlotKeys,
+    missingSlotIds,
+    targetSlotIds,
+    allInOnePrompt: brief.allInOnePrompt,
+    missingSlotsPrompt,
+    videoPrompt: brief.videoPrompt,
+  };
+}
+
+function parseFlowResultJson(stdout: string): FlowRunnerResultPayload | null {
+  const marker = "FLOW_RESULT_JSON:";
+  const lines = stdout.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]?.trim() ?? "";
+    const idx = line.indexOf(marker);
+    if (idx !== -1) {
+      const raw = line.slice(idx + marker.length).trim();
+      try {
+        return JSON.parse(raw) as FlowRunnerResultPayload;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function safeKillChild(child: ChildProcess | null): void {
+  if (!child || child.killed) return;
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    // Ignore kill errors during shutdown/cancel.
+  }
+}
+
+export function createFlowService(options: FlowServiceOptions): FlowService {
+  const { db, assetStore, dataDir, sseBus, repoRoot } = options;
+  const profileDir = path.join(dataDir, "flow-chrome-profile");
+  const runnerScript = path.join(repoRoot, "scripts", "flow-runner.mjs");
+
+  let loginChild: ChildProcess | null = null;
+  const activeByTaskId = new Map<string, ActiveFlowBatch>();
+  const activeBatches = new Set<ActiveFlowBatch>();
+
+  const getStatus = (): FlowStatusInfo => {
+    const browser = detectBrowserLocal();
+    const { profileInitialized, cookiesFound } = checkProfileCookies(profileDir);
+    return {
+      browserFound: browser.found,
+      browserName: browser.name,
+      browserPath: browser.path,
+      profileDir,
+      profileInitialized,
+      cookiesFound,
+      loginInProgress: loginChild !== null,
+      activeTaskIds: [...activeByTaskId.keys()],
+    };
+  };
+
+  const broadcastFlowStatus = (message?: string) => {
+    sseBus.broadcast({
+      type: "flow.status",
+      message,
+      payload: getStatus() as unknown as Record<string, unknown>,
+    });
+  };
+
+  const launchLogin = () => {
+    if (loginChild) {
+      return { ok: true, alreadyRunning: true, status: getStatus() };
+    }
+    fs.mkdirSync(profileDir, { recursive: true });
+    const child = spawn(
+      process.execPath,
+      [runnerScript, "--login-only", "--profile", profileDir],
+      {
+        cwd: repoRoot,
+        stdio: ["ignore", "pipe", "pipe"],
+      }
+    );
+    loginChild = child;
+    broadcastFlowStatus("Opened Google Flow sign-in browser window.");
+
+    const onDone = (code: number | null) => {
+      if (loginChild === child) {
+        loginChild = null;
+      }
+      broadcastFlowStatus(
+        code === 0
+          ? "Google Flow login window closed."
+          : "Google Flow login window exited."
+      );
+    };
+
+    child.once("exit", onDone);
+    child.once("error", () => onDone(1));
+
+    return { ok: true, alreadyRunning: false, status: getStatus() };
+  };
+
+  const runFlowTasks = (input: RunFlowTasksInput) => {
+    const { tasks, flowConfig, onlyMissingSlots, serverUrl } = input;
+    if (tasks.length === 0) {
+      return { started: false, taskIds: [] };
+    }
+
+    const claimedTasks: AgentTask[] = [];
+    for (const task of tasks) {
+      const current = getTask(db, task.id);
+      if (!current) continue;
+      if (current.status === "cancelled") continue;
+
+      let active = current;
+      if (current.status === "queued") {
+        active = claimTask(db, current.id);
+      }
+
+      const updated = updateTask(db, active.id, {
+        status: "processing",
+        progressPercent: Math.max(active.progress_percent, 10),
+        progressMessage: "Launching Google Flow runner...",
+        stageEvent: {
+          stage: "flow.launch",
+          status: "started",
+          note: "Launching Google Flow runner...",
+        },
+      });
+      sseBus.broadcast({
+        type: "task.updated",
+        shopId: updated.shop_id,
+        productId: updated.product_id,
+        taskId: updated.id,
+        message: updated.progress_message,
+      });
+      claimedTasks.push(updated);
+    }
+
+    if (claimedTasks.length === 0) {
+      return { started: false, taskIds: [] };
+    }
+
+    const productIds: string[] = [];
+    const taskMap: Record<string, string> = {};
+    for (const t of claimedTasks) {
+      if (!t.product_id) continue;
+      if (!productIds.includes(t.product_id)) {
+        productIds.push(t.product_id);
+      }
+      taskMap[t.product_id] = t.id;
+    }
+
+    const args = [
+      runnerScript,
+      "--products",
+      productIds.join(","),
+      "--task-map",
+      JSON.stringify(taskMap),
+      "--profile",
+      profileDir,
+      "--server",
+      serverUrl,
+    ];
+
+    if (flowConfig?.concurrency !== undefined) {
+      args.push("--concurrency", String(flowConfig.concurrency));
+    }
+    if (flowConfig?.model) {
+      args.push("--model", flowConfig.model);
+    }
+    if (flowConfig?.ratio) {
+      args.push("--ratio", flowConfig.ratio);
+    }
+    if (flowConfig?.outputs !== undefined) {
+      args.push("--outputs", String(flowConfig.outputs));
+    }
+    if (flowConfig?.resolution) {
+      args.push("--resolution", flowConfig.resolution);
+    }
+    if (flowConfig?.thinking) {
+      args.push("--thinking", flowConfig.thinking);
+    }
+    if (flowConfig?.timeoutSec !== undefined) {
+      args.push("--timeout", String(flowConfig.timeoutSec));
+    }
+    if (flowConfig?.browser) {
+      args.push("--browser", flowConfig.browser);
+    }
+
+    if (onlyMissingSlots && productIds.length === 1) {
+      try {
+        const manifest = buildFlowManifest(db, assetStore, productIds[0]!);
+        if (manifest.missingSlotIds.length > 0) {
+          args.push("--slots", manifest.missingSlotIds.join(","));
+        }
+      } catch {
+        // Proceed without --slots filter if manifest lookup fails.
+      }
+    }
+
+    fs.mkdirSync(profileDir, { recursive: true });
+    const child = spawn(process.execPath, args, {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const batch: ActiveFlowBatch = {
+      child,
+      taskIds: new Set(claimedTasks.map((t) => t.id)),
+      cancelledIds: new Set<string>(),
+    };
+    activeBatches.add(batch);
+    for (const taskId of batch.taskIds) {
+      activeByTaskId.set(taskId, batch);
+    }
+
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+
+    const finalize = (code: number | null, spawnError?: Error) => {
+      activeBatches.delete(batch);
+      for (const taskId of batch.taskIds) {
+        if (activeByTaskId.get(taskId) === batch) {
+          activeByTaskId.delete(taskId);
+        }
+      }
+
+      const parsed = parseFlowResultJson(stdout);
+      const resultsByTaskId = new Map<string, FlowRunnerItemResult>();
+      const resultsByProductId = new Map<string, FlowRunnerItemResult>();
+      for (const item of parsed?.results ?? []) {
+        if (item.taskId) resultsByTaskId.set(item.taskId, item);
+        if (item.productId) resultsByProductId.set(item.productId, item);
+      }
+
+      for (const task of claimedTasks) {
+        if (batch.cancelledIds.has(task.id)) continue;
+        const fresh = getTask(db, task.id);
+        if (!fresh || fresh.status === "cancelled") continue;
+
+        const itemResult =
+          resultsByTaskId.get(task.id) ??
+          (task.product_id ? resultsByProductId.get(task.product_id) : undefined);
+
+        if (itemResult) {
+          if (itemResult.status === "cancelled") {
+            continue;
+          }
+          if (itemResult.importedCount > 0) {
+            sseBus.broadcast({
+              type: "scene.imported",
+              shopId: fresh.shop_id,
+              productId: fresh.product_id,
+              taskId: fresh.id,
+              message: `Imported ${itemResult.importedCount} Google Flow scene(s).`,
+              payload: {
+                importedCount: itemResult.importedCount,
+                capturedCount: itemResult.capturedCount,
+                expectedCount: itemResult.expectedCount,
+                allCleanVerified: itemResult.allCleanVerified,
+              },
+            });
+          }
+
+          const isOk = itemResult.status === "ok";
+          const isPartial = itemResult.status === "partial";
+          const nextStatus = isOk
+            ? "completed"
+            : isPartial
+              ? "completed"
+              : "failed";
+          const message = isOk
+            ? `Imported ${itemResult.importedCount}/${itemResult.expectedCount} Flow scene(s).`
+            : isPartial
+              ? `Partial: imported ${itemResult.importedCount}/${itemResult.expectedCount} Flow scene(s).`
+              : itemResult.error ||
+                `Google Flow finished with status: ${itemResult.status}`;
+
+          const updated = updateTask(db, fresh.id, {
+            status: nextStatus,
+            progressPercent: isOk || isPartial ? 100 : fresh.progress_percent,
+            progressMessage: message,
+            result: itemResult as unknown as Record<string, unknown>,
+            errorMessage: isOk || isPartial ? null : message,
+            stageEvent: {
+              stage: "flow.finish",
+              status: isOk ? "done" : isPartial ? "warn" : "failed",
+              note: message,
+              metrics: {
+                capturedCount: itemResult.capturedCount,
+                expectedCount: itemResult.expectedCount,
+                importedCount: itemResult.importedCount,
+                durationSec: itemResult.durationSec,
+              },
+            },
+          });
+          sseBus.broadcast({
+            type: "task.updated",
+            shopId: updated.shop_id,
+            productId: updated.product_id,
+            taskId: updated.id,
+            message: updated.progress_message,
+          });
+          continue;
+        }
+
+        const fallbackMsg =
+          spawnError?.message ||
+          parsed?.error ||
+          stderr.trim().slice(-400) ||
+          (code === 0
+            ? "Google Flow finished without per-task result."
+            : `Google Flow runner exited with code ${code ?? "unknown"}.`);
+        const failed = parsed?.status !== "ok" && code !== 0;
+
+        const updated = updateTask(db, fresh.id, {
+          status: failed ? "failed" : "completed",
+          progressPercent: failed ? fresh.progress_percent : 100,
+          progressMessage: fallbackMsg,
+          result: parsed ? (parsed as unknown as Record<string, unknown>) : null,
+          errorMessage: failed ? fallbackMsg : null,
+          stageEvent: {
+            stage: "flow.finish",
+            status: failed ? "failed" : "done",
+            note: fallbackMsg,
+          },
+        });
+        sseBus.broadcast({
+          type: "task.updated",
+          shopId: updated.shop_id,
+          productId: updated.product_id,
+          taskId: updated.id,
+          message: updated.progress_message,
+        });
+      }
+
+      broadcastFlowStatus();
+    };
+
+    child.once("exit", (code) => finalize(code));
+    child.once("error", (err) => finalize(1, err));
+
+    broadcastFlowStatus(`Running Google Flow for ${claimedTasks.length} task(s).`);
+
+    return {
+      started: true,
+      taskIds: claimedTasks.map((t) => t.id),
+      pid: child.pid,
+    };
+  };
+
+  const cancelTask = (taskId: string): boolean => {
+    const batch = activeByTaskId.get(taskId);
+    if (!batch) return false;
+    batch.cancelledIds.add(taskId);
+    activeByTaskId.delete(taskId);
+
+    const allCancelled = [...batch.taskIds].every((id) =>
+      batch.cancelledIds.has(id)
+    );
+    if (allCancelled) {
+      safeKillChild(batch.child);
+    }
+    return true;
+  };
+
+  const close = () => {
+    safeKillChild(loginChild);
+    loginChild = null;
+    for (const batch of [...activeBatches]) {
+      safeKillChild(batch.child);
+    }
+    activeBatches.clear();
+    activeByTaskId.clear();
+  };
+
+  return {
+    getStatus,
+    launchLogin,
+    runFlowTasks,
+    cancelTask,
+    close,
+  };
+}
