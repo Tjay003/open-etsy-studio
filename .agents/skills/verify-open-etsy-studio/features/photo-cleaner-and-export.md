@@ -4,10 +4,10 @@ Photo Cleaner (`/scrubber`) strips EXIF/IPTC/XMP/ICC/C2PA metadata locally with 
 
 ## Sub-features
 
-- `scrubber-render` renders the `Quick Metadata Cleaner` page with output format selector (`keep`, `jpeg`, `png`, `webp`), upload dropzone, `Download All (.zip)`, and `Clear`.
+- `scrubber-render` renders the `Quick Metadata Cleaner` page with output format selector (`keep`, `jpeg`, `png`, `webp`) and upload dropzone (`Download All (.zip)` and `Clear` appear once `results.length > 0`).
 - `scrubber-clean` accepts an image upload, scrubs metadata via Sharp, exposes a download action, and opens the before/after `Audit` forensics modal (`ForensicsAuditModal`).
 - `sheets-render` renders the `Export & Google Sheets` hub with 4 summary stat cards (`Approved Ready`, `Pending Sync`, `Synced`, `Clean Scenes`) and the `Apps Script v4 Template` modal (closing via button or `Escape`).
-- `sheets-export-controls` displays export controls (`Sync Pending`, `Download Approved (.zip)`, and conditional `Save All to Disk` / per-row `Disk` when `exportDir` is set) even when no webhook URL is configured.
+- `sheets-export-controls` displays webhook setup (`Save URL`, `Test Connection`), export controls (`Sync Pending (N)`, `Download Approved (.zip)`, per-row `Sync` / `ZIP`, and conditional `Save All to Disk` / per-row `Disk` when `exportDir` is set) even when no webhook URL is configured.
 
 ## How to get to it (user POV)
 

@@ -283,6 +283,81 @@ async function cmdSeedProduct(flags) {
   );
 }
 
+async function cmdSeedTask(flags) {
+  const state = readState();
+  const dbPath = path.join(state.dataDir, "studio.db");
+  if (!fs.existsSync(dbPath)) {
+    throw new Error(`SQLite database not found at ${dbPath}`);
+  }
+
+  const db = new DatabaseSync(dbPath);
+  try {
+    const product = flags["product-id"]
+      ? db.prepare("SELECT id, shop_id FROM products WHERE id = ?").get(flags["product-id"])
+      : db.prepare("SELECT id, shop_id FROM products ORDER BY created_at DESC LIMIT 1").get();
+    if (!product) {
+      throw new Error("No product found in isolated studio.db. Run seed-product first.");
+    }
+
+    const id = flags.id?.trim() || `task_verify_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const kind = flags.kind?.trim() || "scene.flow";
+    const status = flags.status?.trim() || "completed";
+    const progress = Number.isFinite(Number(flags.progress)) ? Number(flags.progress) : status === "completed" ? 100 : 50;
+    const message = flags.message?.trim() || "Seeded by verify-studio.mjs.";
+    const now = Date.now();
+    const iso = (offsetSec) => new Date(now + offsetSec * 1000).toISOString();
+
+    const defaultStageLog =
+      status === "completed"
+        ? [
+            { stage: "claim", status: "done", note: "Isolated worker claimed task.", ts: iso(-60) },
+            { stage: "sheet", status: "done", note: "Loaded cached contact sheet.", metrics: { cached: true }, ts: iso(-50) },
+            { stage: "flow-launch", status: "done", note: "Opened Flow tab in persistent Chrome pool.", metrics: { projectUrl: "https://flow.google.com/project/verify-demo" }, ts: iso(-35) },
+            { stage: "flow-capture", status: "done", note: "Captured 5/5 full-res 1K scenes.", metrics: { scenes: "5/5", projectUrl: "https://flow.google.com/project/verify-demo" }, ts: iso(-12) },
+            { stage: "scrub", status: "done", note: "Stripped EXIF/C2PA metadata (0 B remaining).", metrics: { metadataBytes: 0 }, ts: iso(-4) },
+            { stage: "done", status: "done", note: "Synced clean scenes to Studio.", ts: iso(-1) },
+          ]
+        : [
+            { stage: "claim", status: "done", note: "Claimed by flow-runner pool.", ts: iso(-25) },
+            { stage: "flow-capture", status: "started", note: message, ts: iso(-5) },
+          ];
+
+    const stageLogJson = flags["stage-log-json"] ? flags["stage-log-json"] : JSON.stringify(defaultStageLog);
+    const resultJson =
+      flags["result-json"] !== undefined
+        ? flags["result-json"]
+        : status === "completed"
+          ? JSON.stringify({ seoScore: 100, importedCount: 5, projectUrl: "https://flow.google.com/project/verify-demo" })
+          : null;
+
+    db.prepare(
+      `INSERT INTO agent_tasks (
+        id, shop_id, product_id, kind, status, progress_percent,
+        progress_message, payload_json, result_json, error_message,
+        stage_log_json, created_at, started_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
+    ).run(
+      id,
+      product.shop_id,
+      product.id,
+      kind,
+      status,
+      progress,
+      message,
+      JSON.stringify({ engine: "google_flow", includeCopywriting: true, useAllInOnePrompt: true }),
+      resultJson,
+      stageLogJson,
+      iso(-65),
+      status === "queued" ? null : iso(-60),
+      status === "completed" || status === "failed" || status === "cancelled" ? iso(-1) : null
+    );
+
+    console.log(JSON.stringify({ id, product_id: product.id, shop_id: product.shop_id, kind, status }));
+  } finally {
+    db.close();
+  }
+}
+
 async function cmdDbCheck() {
   const state = readState();
   const dbPath = path.join(state.dataDir, "studio.db");
@@ -580,14 +655,16 @@ async function cmdBrowserRun(flags) {
       } else if (action === "clickButton") {
         const ok = await cdp.evaluate(`(() => {
           const wanted = ${JSON.stringify(step.name)}.trim().toLowerCase();
-          const els = Array.from(document.querySelectorAll('button, a, [role="button"]'));
-          const match = els.find((el) => {
+          const exactOnly = ${JSON.stringify(Boolean(step.exact))};
+          const els = Array.from(document.querySelectorAll('button, a, [role="button"]')).filter((el) => {
             const rect = el.getBoundingClientRect();
-            if (rect.width === 0 || rect.height === 0) return false;
-            const label = (el.getAttribute('aria-label') || '').trim().toLowerCase();
-            const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-            return label === wanted || text === wanted || text.includes(wanted);
+            return rect.width > 0 && rect.height > 0;
           });
+          const getLabel = (el) => (el.getAttribute('aria-label') || '').trim().toLowerCase();
+          const getText = (el) => (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          const match =
+            els.find((el) => getLabel(el) === wanted || getText(el) === wanted) ||
+            (exactOnly ? null : els.find((el) => getText(el).includes(wanted) || getLabel(el).includes(wanted)));
           if (!match) return false;
           match.scrollIntoView({ block: 'center' });
           match.click();
@@ -790,6 +867,9 @@ async function main() {
     case "seed-product":
       await cmdSeedProduct(flags);
       break;
+    case "seed-task":
+      await cmdSeedTask(flags);
+      break;
     case "browser-run":
       await cmdBrowserRun(flags);
       break;
@@ -801,7 +881,7 @@ async function main() {
       break;
     default:
       console.error(
-        "Usage: node verify-studio.mjs <launch|doctor|seed-product|browser-run|db-check|cleanup> [options]"
+        "Usage: node verify-studio.mjs <launch|doctor|seed-product|seed-task|browser-run|db-check|cleanup> [options]"
       );
       process.exit(1);
   }

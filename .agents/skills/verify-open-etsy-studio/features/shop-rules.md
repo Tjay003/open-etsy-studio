@@ -6,7 +6,8 @@ Shop Rules (`/shop-profiles`) lets users manage multiple Etsy shops and configur
 
 - `rules-defaults` pre-fills blank fields with universal default shop rules (`DEFAULT_SHOP_RULES`) without overwriting user-configured fields.
 - `rules-reset` opens a confirmation dialog when clicking `Reset to Defaults`; confirming resets only the 6 universal rule fields (`voice`, `seo_rules`, `banned_language`, `description_structure`, `formatting_rules`, `scene_design_theme`) while leaving shop identity, policy footer, pricing, and scene slots untouched.
-- `rules-slots` supports enabling, renaming, reordering, switching Auto/Custom direction, Flow ZIP template uploads (`POST /api/shops/:shopId/slot-template`), copying slots (`POST /api/shops/:shopId/copy-slots`), and inspo theme analysis (`POST /api/shops/:shopId/analyze-theme`) across 1–10 scene slots.
+- `rules-slots` supports enabling, renaming, reordering, switching Auto/Custom direction, `Default (4)` / `Etsy Full (6)` presets, Flow ZIP template uploads (`POST /api/shops/:shopId/slot-template`), copying slots locally from sibling shops (requires clicking `Save Shop Rules` to persist via `PATCH /api/shops/:shopId`), and global/per-slot inspo theme analysis (`POST /api/shops/:shopId/analyze-theme`) across 1–10 scene slots.
+- `rules-pricing` configures automated markup multiplier and rounding with a live `$18.50 quote → …` preview and links to `/sheets` (`Manage webhook on Export & Sheets →`).
 - `rules-advanced` provides collapsible `Advanced Prompt & Numbering` and `Enforced Etsy & Evidence Rules` sections.
 - `rules-save-sticky` displays an `Unsaved changes` / `Saved` chip alongside `Reset to Defaults` and `Save Shop Rules`, stays floating while scrolling, and persists edits to SQLite.
 
@@ -41,4 +42,4 @@ Preconditions:
 - Clicking `Reset to Defaults` first opens a `ConfirmDialog`—you must confirm inside the modal, and it still only updates browser form state until you click `Save Shop Rules`.
 - `hasUnsavedChanges` can appear immediately on a newly loaded shop if blank DB rule fields were hydrated with `DEFAULT_SHOP_RULES`.
 - Background SSE status refreshes key form resets on `activeShop?.id` so they do not wipe active unsaved typing.
-- The `Shop Setup` sidebar section starts collapsed by default unless navigated directly or expanded.
+- Clicking `Copy from shop…` clones slots in browser form state (`cloneSceneSlots`); it does not call `POST /api/shops/:shopId/copy-slots` directly, so you must click `Save Shop Rules` to persist.

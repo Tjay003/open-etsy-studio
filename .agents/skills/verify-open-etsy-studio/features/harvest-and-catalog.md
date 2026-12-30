@@ -5,7 +5,10 @@ Users add products manually on `/harvest` (or via the Chrome extension) and brow
 ## Sub-features
 
 - `harvest-manual` creates a manual product with photos (`REF` pinning and `Ctrl+V` paste), title, `Supplier cost (USD)`, optional `Source URL`, and notes via `Scrub & Add Product`.
-- `catalog-header-actions` shows the compact `Queue` pill, smart split button (`Copy + I2I ($0)` / `Copy + Prompts` / `Copy Only` targeting selected rows when checked or unbuilt rows when none are checked) with popover (`Choose Generate Mode` + `Photo Pack Tools`: `Flow ZIP (N)`, `Upload Scenes`), and `+ Add Products`.
+- `catalog-header-actions` shows the compact `Queue` pill, smart split button (`Copy + I2I ($0)` / `Copy + Flow` / `Copy + Prompts` / `Copy Only` targeting selected rows when checked or unbuilt rows when none are checked) with popover (`Choose Generate Mode` including `Copy + Google Flow (/browser)` + `Photo Pack Tools`: `Flow ZIP (N)`, `Upload Scenes`), and `+ Add Products`.
+- `catalog-completeness` displays `${sceneCount}/${expectedSceneCount} scenes` on each card and a 1-click `Fill N missing` button (calling `POST /api/flow/run` with `onlyMissingSlots: true`) whenever enabled slots are still missing.
+- `catalog-trash-confirm` opens a `ConfirmDialog` (`Move to Trash`) before both single-card Trash and bulk `Trash (N)` actions.
+- `sidebar-brand-lockup` renders the `BrandLogo` (expanded) / `BrandMark` (collapsed) header above the active shop switcher.
 - `catalog-filter` filters products by status (`All (N)`, `Draft (N)`, `Approved (N)`, `Listed (N)`, `Needs Flow (N)`, `Trash (N)`) and search query.
 - `catalog-bulk-bar` shows a single-row light sticky bar (`N selected`, `× Clear`, `Export (.zip)`, optional `Copy to Shop…`, `Mark Listed`, `Mark Unlisted`, `Trash (N)` or Trash actions) with an upward `•••` menu (`Approve Drafts`, `Copy Agent Prompt`, optional `Save to Disk`, `Reset Built`).
 - `sidebar-edge-toggle` floats the `Collapse sidebar` / `Expand sidebar` button on the sidebar's right border edge and keeps setup tabs tucked under `Show Setup Tabs`.

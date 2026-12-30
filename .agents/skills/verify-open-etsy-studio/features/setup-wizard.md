@@ -42,6 +42,7 @@ Preconditions:
 
 ## Gotchas
 
-- **Do NOT click `Save Folder & Next` on Step 1** during routine verification: `POST /api/storage/config` persists to the user's global `~/.open-etsy-studio/config.json`, which would leak a temp folder into the user's real app config.
-- Native Windows `FolderBrowserDialog` triggered by `Browse...` cannot be driven by headless Chrome; leave it out of automated runs and report it as unverified if changed.
+- **Do NOT click `Save Folder & Next →` on Step 1** (or `Open Existing Studio →` when switching folders) during routine verification: `POST /api/storage/config` persists to the user's global `~/.open-etsy-studio/config.json`, which would leak a temp folder into the user's real app config.
+- Native Windows `FolderBrowserDialog` triggered by `Browse…` cannot be driven by headless Chrome; leave it out of automated runs and report it as unverified if changed.
 - Re-visiting `/` after `Skip setup` goes straight to `/catalog` instead of `/setup`.
+- Clicking `Skip setup` saves the current shop fields (falling back to `DEFAULT_SHOP_RULES` / `"My Etsy Shop"`) and then calls `completeSetup`.

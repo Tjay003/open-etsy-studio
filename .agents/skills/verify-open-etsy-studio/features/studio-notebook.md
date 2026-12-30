@@ -7,7 +7,7 @@ The Listing Notebook (`/studio/:productId`) is a two-pane workbench combining a 
 - `studio-open` loads a specific product's workspace via `/studio/:productId` with `requestIdRef` stale-response protection on rapid switching.
 - `studio-floating-bar` keeps `Save Draft`, `Approve`, `Pack (.zip)` (and conditional `Disk` when `exportDir` is set) visible as a sticky bottom bar on `activeTab === "copy"`.
 - `studio-save-approve` persists draft edits and marks the draft approved in SQLite while protecting unsaved edits from silent background SSE refreshes.
-- `studio-scenes-tab` switches to `Scenes` (`Flow Agent Brief` / `Separate Slots` toggle, dropzone, prompt pack save) without console errors.
+- `studio-scenes-tab` switches to `Scenes` (`Queue Scenes`, `Copy + Flow`, `Run Flow Direct` / `Fill N Missing`, `Prompts ($0)`, `Brief`, `Download Flow ZIP`, conditional `Clean Scenes (.zip)`, `Flow Agent Brief` / `Separate Slots` toggle, dropzone, prompt pack save) without console errors.
 - `studio-supplier-details` exposes `Supplier` (`REF`/`SIZING` pins) and `Details` (`Build Sheet`, `Copy to Shop`, `Reset Built`) tabs.
 - `studio-drawers-focus` opens `ListingRailDrawer` (`Listings`, `z-50`, `backdrop-blur-sm`), `Expand Focus` modal (`z-40`, `backdrop-blur-md`), and `AgentQueueDrawer` (`z-40`, `backdrop-blur-sm`), all closing on `Escape`.
 
@@ -51,5 +51,6 @@ Preconditions:
 
 - The sticky floating bar only renders on the `Copy` tab; switching to `Scenes`, `Supplier`, or `Details` hides it.
 - The `Disk` export button only renders when `exportDir` is configured.
-- `ListingRailDrawer` uses `z-50`, while `AgentQueueDrawer` and the `Expand Focus` modal use `z-40` (keep `AgentQueueDrawer` yielding `Escape` when its `ConfirmDialog` is open).
+- `ListingRailDrawer` uses `z-50`, while `AgentQueueDrawer` and the `Expand Focus` modal use `z-40`. `AgentQueueDrawer` yields `Escape` whenever either its `ConfirmDialog` (`confirmMode !== null`) or `TaskFlowInspector` (`inspectedTaskId !== null`) is open.
+- `Fill N Missing` replaces `Run Flow Direct` only when `missingSceneCount > 0 && sceneVariants.length > 0`.
 - Freshly seeded products without a draft or generated scenes show empty/placeholder states until a draft is saved or a live agent processes the task.
