@@ -2346,6 +2346,14 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     return c.json(flowService.getStatus());
   });
 
+  app.post("/api/flow/browser", async (c) => {
+    const body = z
+      .object({ browser: z.enum(["auto", "brave", "chrome", "edge"]) })
+      .parse(await c.req.json());
+    const status = flowService.setBrowserPreference(body.browser);
+    return c.json({ ok: true, ...status });
+  });
+
   app.post("/api/flow/login", (c) => {
     flowService.launchLogin();
     return c.json({ ok: true, ...flowService.getStatus() });

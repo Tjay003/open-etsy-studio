@@ -4,6 +4,7 @@ import type {
   AgentTaskRecord,
   ContactSheetResponse,
   DraftRecord,
+  FlowBrowserPreference,
   FlowStatusInfo,
   ListingExportRow,
   ProductDetailResponse,
@@ -447,6 +448,13 @@ export const studioApi = {
 
   getFlowStatus: () =>
     apiRequest<FlowStatusInfo>("/api/flow/status", undefined, "Could not load Google Flow status"),
+
+  setFlowBrowser: (browser: FlowBrowserPreference) =>
+    apiRequest<{ ok: boolean } & FlowStatusInfo>(
+      "/api/flow/browser",
+      jsonInit("POST", { browser }),
+      "Could not update Google Flow browser",
+    ),
 
   launchFlowLogin: () =>
     apiRequest<{ ok: boolean } & FlowStatusInfo>(

@@ -5,6 +5,7 @@ import {
   Check,
   Chrome,
   Copy,
+  ExternalLink,
   FolderOpen,
   HardDrive,
   Loader2,
@@ -15,6 +16,7 @@ import {
 import { studioApi } from "../lib/api";
 import { buildLiveBridgeCommand, buildMcpConfigJson } from "../lib/prompts";
 import type {
+  FlowBrowserPreference,
   FlowStatusInfo,
   StorageConfigInfo,
   StorageInspection,
@@ -63,6 +65,24 @@ export function AgentConnectPage({
       .then((info) => setFlowStatus(info))
       .catch(() => setFlowStatus(null));
   }, []);
+
+  const handleChangeFlowBrowser = async (nextPref: FlowBrowserPreference) => {
+    try {
+      const next = await studioApi.setFlowBrowser(nextPref);
+      setFlowStatus(next);
+      onToast({
+        tone: "ok",
+        title: "Google Flow browser updated",
+        detail: next.browserName ? `Using ${next.browserName}.` : undefined,
+      });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not switch Google Flow browser",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    }
+  };
 
   const handleLaunchFlowLogin = async () => {
     setLaunchingFlow(true);
@@ -332,23 +352,51 @@ export function AgentConnectPage({
               <span>Sign-in in progress…</span>
             </span>
           )}
-          {flowStatus?.browserName && (
-            <span className="font-mono text-[11px] text-muted">{flowStatus.browserName}</span>
+          {flowStatus?.availableBrowsers && flowStatus.availableBrowsers.length > 0 && (
+            <select
+              aria-label="Google Flow browser"
+              value={flowStatus.browserPreference ?? "auto"}
+              onChange={(e) => void handleChangeFlowBrowser(e.target.value as FlowBrowserPreference)}
+              className="min-h-[32px] rounded-control border border-line bg-card px-2.5 text-xs font-semibold text-ink"
+            >
+              <option value="auto">
+                {(() => {
+                  const def = flowStatus.availableBrowsers?.find((b) => b.isSystemDefault);
+                  return def ? `Default (${def.name})` : "Auto (System default)";
+                })()}
+              </option>
+              {flowStatus.availableBrowsers.map((b) => (
+                <option key={b.id} value={b.id} disabled={!b.installed}>
+                  {b.name}{b.installed ? "" : " (not installed)"}
+                </option>
+              ))}
+            </select>
           )}
         </div>
-        <button
-          type="button"
-          disabled={launchingFlow || Boolean(flowStatus?.loginInProgress)}
-          onClick={() => void handleLaunchFlowLogin()}
-          className="btn-secondary min-h-[34px] px-3 text-xs disabled:opacity-60"
-        >
-          {launchingFlow || flowStatus?.loginInProgress ? (
-            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-          ) : (
-            <Sparkles size={13} aria-hidden="true" />
-          )}
-          <span>{flowStatus?.profileInitialized ? "Reconnect Flow" : "Connect Google Flow"}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="https://flow.google.com/"
+            target="_blank"
+            rel="noreferrer"
+            className="btn-secondary min-h-[34px] px-3 text-xs"
+          >
+            <ExternalLink size={13} aria-hidden="true" />
+            <span>Open Flow Tab</span>
+          </a>
+          <button
+            type="button"
+            disabled={launchingFlow || Boolean(flowStatus?.loginInProgress)}
+            onClick={() => void handleLaunchFlowLogin()}
+            className="btn-secondary min-h-[34px] px-3 text-xs disabled:opacity-60"
+          >
+            {launchingFlow || flowStatus?.loginInProgress ? (
+              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles size={13} aria-hidden="true" />
+            )}
+            <span>{flowStatus?.profileInitialized ? "Reconnect Flow" : "Connect Google Flow"}</span>
+          </button>
+        </div>
       </section>
 
       {/* Local Storage & Folders Configuration */}

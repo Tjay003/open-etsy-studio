@@ -1,19 +1,34 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
   buildFlowAgentBrief,
   claimTask,
   getProductDetail,
+  getSetting,
   getTask,
   NotFoundError,
   resolveEffectiveSceneSlots,
+  setSetting,
   updateTask,
   type AgentTask,
   type AssetStore,
   type StudioDb,
 } from "@open-etsy-studio/core";
 import type { StudioSseBus } from "./sse.js";
+
+export type FlowBrowserId = "brave" | "chrome" | "edge";
+export type FlowBrowserPreference = "auto" | FlowBrowserId;
+
+export interface FlowBrowserOption {
+  id: FlowBrowserId;
+  name: string;
+  path: string | null;
+  installed: boolean;
+  isSystemDefault: boolean;
+}
+
+const FLOW_BROWSER_SETTING_KEY = "flow_browser_preference";
 
 export interface FlowConfigInput {
   model?: string;
@@ -62,8 +77,12 @@ export interface FlowManifest {
 
 export interface FlowStatusInfo {
   browserFound: boolean;
+  browserId: FlowBrowserId | null;
   browserName: string | null;
   browserPath: string | null;
+  browserPreference: FlowBrowserPreference;
+  systemDefaultBrowserId: FlowBrowserId | null;
+  availableBrowsers: FlowBrowserOption[];
   profileDir: string;
   profileInitialized: boolean;
   cookiesFound: boolean;
@@ -88,6 +107,7 @@ export interface RunFlowTasksInput {
 
 export interface FlowService {
   getStatus(): FlowStatusInfo;
+  setBrowserPreference(pref: FlowBrowserPreference): FlowStatusInfo;
   launchLogin(): { ok: boolean; alreadyRunning: boolean; status: FlowStatusInfo };
   runFlowTasks(input: RunFlowTasksInput): {
     started: boolean;
@@ -141,58 +161,128 @@ function safeFileSlug(raw: string): string {
   return slug || "item";
 }
 
-function detectBrowserLocal(): {
-  found: boolean;
-  name: string | null;
-  path: string | null;
-} {
-  const candidates: Array<{ name: string; path: string }> =
-    process.platform === "win32"
-      ? [
-          {
-            name: "Google Chrome",
-            path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-          },
-          {
-            name: "Google Chrome",
-            path: "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-          },
-          {
-            name: "Brave",
-            path: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-          },
-          {
-            name: "Microsoft Edge",
-            path: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-          },
-        ]
-      : process.platform === "darwin"
-        ? [
-            {
-              name: "Google Chrome",
-              path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            },
-            {
-              name: "Brave",
-              path: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            },
-            {
-              name: "Microsoft Edge",
-              path: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            },
-          ]
-        : [
-            { name: "Google Chrome", path: "/usr/bin/google-chrome" },
-            { name: "Chromium", path: "/usr/bin/chromium" },
-            { name: "Chromium", path: "/usr/bin/chromium-browser" },
-            { name: "Brave", path: "/usr/bin/brave-browser" },
-          ];
+let cachedSystemDefault: { id: FlowBrowserId | null; expiresAt: number } | null = null;
 
-  const found = candidates.find((c) => fs.existsSync(c.path));
-  if (!found) {
-    return { found: false, name: null, path: null };
+function detectSystemDefaultBrowserId(): FlowBrowserId | null {
+  const now = Date.now();
+  if (cachedSystemDefault && now < cachedSystemDefault.expiresAt) {
+    return cachedSystemDefault.id;
   }
-  return { found: true, name: found.name, path: found.path };
+
+  let detected: FlowBrowserId | null = null;
+  if (process.platform === "win32") {
+    try {
+      const output = execFileSync(
+        "reg",
+        [
+          "query",
+          "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice",
+          "/v",
+          "ProgId",
+        ],
+        { encoding: "utf8", timeout: 1500, windowsHide: true }
+      );
+      const lower = output.toLowerCase();
+      if (lower.includes("brave")) detected = "brave";
+      else if (lower.includes("chrome")) detected = "chrome";
+      else if (lower.includes("edge")) detected = "edge";
+    } catch {
+      detected = null;
+    }
+  }
+
+  cachedSystemDefault = { id: detected, expiresAt: now + 30_000 };
+  return detected;
+}
+
+function getBrowserSearchPaths(id: FlowBrowserId): string[] {
+  const localAppData = process.env.LOCALAPPDATA || "";
+  if (process.platform === "win32") {
+    if (id === "brave") {
+      return [
+        "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+        "C:\\Program Files (x86)\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+        ...(localAppData
+          ? [path.join(localAppData, "BraveSoftware", "Brave-Browser", "Application", "brave.exe")]
+          : []),
+      ];
+    }
+    if (id === "chrome") {
+      return [
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+        ...(localAppData
+          ? [path.join(localAppData, "Google", "Chrome", "Application", "chrome.exe")]
+          : []),
+      ];
+    }
+    return [
+      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    ];
+  }
+  if (process.platform === "darwin") {
+    if (id === "brave") return ["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"];
+    if (id === "chrome") return ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
+    return ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"];
+  }
+  if (id === "brave") return ["/usr/bin/brave-browser"];
+  if (id === "chrome") return ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
+  return ["/usr/bin/microsoft-edge"];
+}
+
+const BROWSER_LABELS: Record<FlowBrowserId, string> = {
+  brave: "Brave",
+  chrome: "Google Chrome",
+  edge: "Microsoft Edge",
+};
+
+function listBrowserOptions(systemDefaultId: FlowBrowserId | null): FlowBrowserOption[] {
+  const ids: FlowBrowserId[] = ["brave", "chrome", "edge"];
+  return ids.map((id) => {
+    const foundPath = getBrowserSearchPaths(id).find((p) => fs.existsSync(p)) ?? null;
+    return {
+      id,
+      name: BROWSER_LABELS[id],
+      path: foundPath,
+      installed: Boolean(foundPath),
+      isSystemDefault: id === systemDefaultId,
+    };
+  });
+}
+
+function resolveProfileDir(dataDir: string, browserId: FlowBrowserId | null): string {
+  if (browserId === "brave") return path.join(dataDir, "flow-brave-profile");
+  if (browserId === "edge") return path.join(dataDir, "flow-edge-profile");
+  return path.join(dataDir, "flow-chrome-profile");
+}
+
+function parseBrowserPreference(raw: string | null): FlowBrowserPreference {
+  if (raw === "brave" || raw === "chrome" || raw === "edge" || raw === "auto") {
+    return raw;
+  }
+  return "auto";
+}
+
+function resolveActiveBrowser(
+  preference: FlowBrowserPreference,
+  options: FlowBrowserOption[],
+  systemDefaultId: FlowBrowserId | null
+): FlowBrowserOption | null {
+  if (preference !== "auto") {
+    const chosen = options.find((b) => b.id === preference && b.installed);
+    if (chosen) return chosen;
+  }
+  if (systemDefaultId) {
+    const sys = options.find((b) => b.id === systemDefaultId && b.installed);
+    if (sys) return sys;
+  }
+  const fallbackOrder: FlowBrowserId[] = ["chrome", "brave", "edge"];
+  for (const id of fallbackOrder) {
+    const found = options.find((b) => b.id === id && b.installed);
+    if (found) return found;
+  }
+  return null;
 }
 
 function checkProfileCookies(profileDir: string): {
@@ -463,14 +553,43 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
   const activeByTaskId = new Map<string, ActiveFlowBatch>();
   const activeBatches = new Set<ActiveFlowBatch>();
 
-  const getStatus = (): FlowStatusInfo => {
-    const browser = detectBrowserLocal();
-    const { profileInitialized, cookiesFound } = checkProfileCookies(profileDir);
+  const resolveBrowserState = () => {
+    const browserPreference = parseBrowserPreference(getSetting(db, FLOW_BROWSER_SETTING_KEY));
+    const systemDefaultBrowserId = detectSystemDefaultBrowserId();
+    const availableBrowsers = listBrowserOptions(systemDefaultBrowserId);
+    const activeBrowser = resolveActiveBrowser(
+      browserPreference,
+      availableBrowsers,
+      systemDefaultBrowserId
+    );
+    const activeProfileDir = resolveProfileDir(dataDir, activeBrowser?.id ?? null);
     return {
-      browserFound: browser.found,
-      browserName: browser.name,
-      browserPath: browser.path,
-      profileDir,
+      browserPreference,
+      systemDefaultBrowserId,
+      availableBrowsers,
+      activeBrowser,
+      activeProfileDir,
+    };
+  };
+
+  const getStatus = (): FlowStatusInfo => {
+    const {
+      browserPreference,
+      systemDefaultBrowserId,
+      availableBrowsers,
+      activeBrowser,
+      activeProfileDir,
+    } = resolveBrowserState();
+    const { profileInitialized, cookiesFound } = checkProfileCookies(activeProfileDir);
+    return {
+      browserFound: Boolean(activeBrowser?.installed),
+      browserId: activeBrowser?.id ?? null,
+      browserName: activeBrowser?.name ?? null,
+      browserPath: activeBrowser?.path ?? null,
+      browserPreference,
+      systemDefaultBrowserId,
+      availableBrowsers,
+      profileDir: activeProfileDir,
       profileInitialized,
       cookiesFound,
       loginInProgress: loginChild !== null,
@@ -486,19 +605,27 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
     });
   };
 
+  const setBrowserPreference = (pref: FlowBrowserPreference): FlowStatusInfo => {
+    setSetting(db, FLOW_BROWSER_SETTING_KEY, pref);
+    const status = getStatus();
+    broadcastFlowStatus(`Google Flow browser set to ${pref === "auto" ? `Default (${status.browserName ?? "auto"})` : status.browserName ?? pref}.`);
+    return status;
+  };
+
   const launchLogin = () => {
     if (loginChild) {
       return { ok: true, alreadyRunning: true, status: getStatus() };
     }
-    fs.mkdirSync(profileDir, { recursive: true });
-    const child = spawn(
-      process.execPath,
-      [runnerScript, "--login-only", "--profile", profileDir],
-      {
-        cwd: repoRoot,
-        stdio: ["ignore", "pipe", "pipe"],
-      }
-    );
+    const { activeBrowser, activeProfileDir } = resolveBrowserState();
+    fs.mkdirSync(activeProfileDir, { recursive: true });
+    const args = [runnerScript, "--login-only", "--profile", activeProfileDir];
+    if (activeBrowser?.path) {
+      args.push("--browser", activeBrowser.path);
+    }
+    const child = spawn(process.execPath, args, {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     loginChild = child;
     broadcastFlowStatus("Opened Google Flow sign-in browser window.");
 
@@ -570,6 +697,7 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       taskMap[t.product_id] = t.id;
     }
 
+    const { activeBrowser, activeProfileDir } = resolveBrowserState();
     const args = [
       runnerScript,
       "--products",
@@ -577,7 +705,7 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       "--task-map",
       JSON.stringify(taskMap),
       "--profile",
-      profileDir,
+      activeProfileDir,
       "--server",
       serverUrl,
     ];
@@ -605,6 +733,8 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
     }
     if (flowConfig?.browser) {
       args.push("--browser", flowConfig.browser);
+    } else if (activeBrowser?.path) {
+      args.push("--browser", activeBrowser.path);
     }
 
     if (onlyMissingSlots && productIds.length === 1) {
@@ -802,6 +932,7 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
 
   return {
     getStatus,
+    setBrowserPreference,
     launchLogin,
     runFlowTasks,
     cancelTask,

@@ -239,9 +239,24 @@ export type AgentTaskStatus =
   | "cancelled"
   | string;
 
+export type FlowBrowserId = "brave" | "chrome" | "edge";
+export type FlowBrowserPreference = "auto" | FlowBrowserId;
+
+export interface FlowBrowserOption {
+  id: FlowBrowserId;
+  name: string;
+  path: string | null;
+  installed: boolean;
+  isSystemDefault: boolean;
+}
+
 export interface FlowStatusInfo {
   browserFound: boolean;
+  browserId?: FlowBrowserId | null;
   browserName: string | null;
+  browserPreference?: FlowBrowserPreference;
+  systemDefaultBrowserId?: FlowBrowserId | null;
+  availableBrowsers?: FlowBrowserOption[];
   profileDir: string;
   profileInitialized: boolean;
   loginInProgress: boolean;

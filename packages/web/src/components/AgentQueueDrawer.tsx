@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, Clock, GitBranch, Loader2, RotateCcw, Sparkles, Trash2, X, XCircle } from "lucide-react";
 import { studioApi } from "../lib/api";
-import type { AgentTaskRecord, FlowStatusInfo } from "../lib/types";
+import type { AgentTaskRecord, FlowBrowserPreference, FlowStatusInfo } from "../lib/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { TaskFlowInspector } from "./TaskFlowInspector";
 
@@ -61,6 +61,16 @@ export function AgentQueueDrawer({
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
   const [flowStatus, setFlowStatus] = useState<FlowStatusInfo | null>(null);
   const [launchingFlow, setLaunchingFlow] = useState(false);
+
+  const handleChangeFlowBrowser = async (nextPref: FlowBrowserPreference) => {
+    setError(null);
+    try {
+      const next = await studioApi.setFlowBrowser(nextPref);
+      setFlowStatus(next);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not switch Google Flow browser");
+    }
+  };
 
   const handleLaunchFlowLogin = async () => {
     setLaunchingFlow(true);
@@ -235,21 +245,45 @@ export function AgentQueueDrawer({
                 <Loader2 size={13} className="animate-spin text-accent-text" aria-hidden="true" />
               )}
             </div>
-            <button
-              type="button"
-              disabled={launchingFlow || Boolean(flowStatus?.loginInProgress)}
-              onClick={() => void handleLaunchFlowLogin()}
-              className="btn-secondary min-h-[28px] px-2.5 text-[11px] disabled:opacity-60"
-            >
-              {launchingFlow || flowStatus?.loginInProgress ? (
-                <Loader2 size={12} className="animate-spin" aria-hidden="true" />
-              ) : (
-                <Sparkles size={12} aria-hidden="true" />
+            <div className="flex flex-wrap items-center gap-1.5">
+              {flowStatus?.availableBrowsers && flowStatus.availableBrowsers.length > 0 && (
+                <select
+                  aria-label="Google Flow browser"
+                  value={flowStatus.browserPreference ?? "auto"}
+                  onChange={(e) =>
+                    void handleChangeFlowBrowser(e.target.value as FlowBrowserPreference)
+                  }
+                  className="min-h-[28px] rounded-control border border-line bg-card px-2 text-[11px] font-semibold text-ink"
+                >
+                  <option value="auto">
+                    {(() => {
+                      const def = flowStatus.availableBrowsers?.find((b) => b.isSystemDefault);
+                      return def ? `Default (${def.name})` : "Auto";
+                    })()}
+                  </option>
+                  {flowStatus.availableBrowsers.map((b) => (
+                    <option key={b.id} value={b.id} disabled={!b.installed}>
+                      {b.name}{b.installed ? "" : " (missing)"}
+                    </option>
+                  ))}
+                </select>
               )}
-              <span>
-                {flowStatus?.profileInitialized ? "Reconnect Flow" : "Connect Google Flow"}
-              </span>
-            </button>
+              <button
+                type="button"
+                disabled={launchingFlow || Boolean(flowStatus?.loginInProgress)}
+                onClick={() => void handleLaunchFlowLogin()}
+                className="btn-secondary min-h-[28px] px-2.5 text-[11px] disabled:opacity-60"
+              >
+                {launchingFlow || flowStatus?.loginInProgress ? (
+                  <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles size={12} aria-hidden="true" />
+                )}
+                <span>
+                  {flowStatus?.profileInitialized ? "Reconnect Flow" : "Connect Google Flow"}
+                </span>
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 border-b border-hair bg-card px-5 py-2.5">

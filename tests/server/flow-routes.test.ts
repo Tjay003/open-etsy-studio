@@ -195,4 +195,42 @@ describe("@open-etsy-studio/server flow & task routes", () => {
     const persisted = getTask(ctx.db, queued!.id);
     expect(persisted?.status).toBe("cancelled");
   });
+
+  it("POST /api/flow/browser saves preference and switches profileDir", async () => {
+    const braveRes = await ctx.app.request("/api/flow/browser", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ browser: "brave" }),
+    });
+    expect(braveRes.status).toBe(200);
+    const braveBody = (await braveRes.json()) as {
+      browserPreference: string;
+      availableBrowsers: Array<{ id: string; installed: boolean }>;
+      profileDir: string;
+    };
+    expect(braveBody.browserPreference).toBe("brave");
+    expect(Array.isArray(braveBody.availableBrowsers)).toBe(true);
+
+    const statusRes = await ctx.app.request("/api/flow/status");
+    expect(statusRes.status).toBe(200);
+    const statusBody = (await statusRes.json()) as { browserPreference: string; profileDir: string };
+    expect(statusBody.browserPreference).toBe("brave");
+
+    const chromeRes = await ctx.app.request("/api/flow/browser", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ browser: "chrome" }),
+    });
+    expect(chromeRes.status).toBe(200);
+    const chromeBody = (await chromeRes.json()) as { browserPreference: string; profileDir: string };
+    expect(chromeBody.browserPreference).toBe("chrome");
+    expect(chromeBody.profileDir.toLowerCase()).toContain("flow-chrome-profile");
+
+    const autoRes = await ctx.app.request("/api/flow/browser", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ browser: "auto" }),
+    });
+    expect(autoRes.status).toBe(200);
+  });
 });
