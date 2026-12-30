@@ -9,11 +9,17 @@ import {
   HardDrive,
   Loader2,
   RefreshCw,
+  Sparkles,
   Terminal,
 } from "lucide-react";
 import { studioApi } from "../lib/api";
 import { buildLiveBridgeCommand, buildMcpConfigJson } from "../lib/prompts";
-import type { StorageConfigInfo, StorageInspection, StudioStatus } from "../lib/types";
+import type {
+  FlowStatusInfo,
+  StorageConfigInfo,
+  StorageInspection,
+  StudioStatus,
+} from "../lib/types";
 
 export interface AgentConnectPageProps {
   status: StudioStatus;
@@ -48,6 +54,36 @@ export function AgentConnectPage({
   const [pickingField, setPickingField] = useState<"data" | "export" | null>(null);
   const [savingDataDir, setSavingDataDir] = useState(false);
   const [savingExportDir, setSavingExportDir] = useState(false);
+  const [flowStatus, setFlowStatus] = useState<FlowStatusInfo | null>(null);
+  const [launchingFlow, setLaunchingFlow] = useState(false);
+
+  useEffect(() => {
+    studioApi
+      .getFlowStatus()
+      .then((info) => setFlowStatus(info))
+      .catch(() => setFlowStatus(null));
+  }, []);
+
+  const handleLaunchFlowLogin = async () => {
+    setLaunchingFlow(true);
+    try {
+      const next = await studioApi.launchFlowLogin();
+      setFlowStatus(next);
+      onToast({
+        tone: "ok",
+        title: "Google Flow sign-in window opened",
+        detail: next.browserName ? `Opened with ${next.browserName}.` : undefined,
+      });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not open Google Flow sign-in window",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setLaunchingFlow(false);
+    }
+  };
 
   useEffect(() => {
     studioApi
@@ -275,6 +311,44 @@ export function AgentConnectPage({
             <div className="text-[10px] text-muted">active/queued</div>
           </div>
         </div>
+      </section>
+
+      {/* Google Flow Status Bar */}
+      <section className="card flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {flowStatus?.profileInitialized ? (
+            <span className="chip border-line bg-ok-bg text-ok-fg">
+              <Sparkles size={12} aria-hidden="true" />
+              <span>Google Flow Ready</span>
+            </span>
+          ) : (
+            <span className="chip border-hair bg-bg-2 text-muted">
+              <span>{flowStatus ? "Google Flow not connected" : "Google Flow status unavailable"}</span>
+            </span>
+          )}
+          {flowStatus?.loginInProgress && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent-text">
+              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+              <span>Sign-in in progress…</span>
+            </span>
+          )}
+          {flowStatus?.browserName && (
+            <span className="font-mono text-[11px] text-muted">{flowStatus.browserName}</span>
+          )}
+        </div>
+        <button
+          type="button"
+          disabled={launchingFlow || Boolean(flowStatus?.loginInProgress)}
+          onClick={() => void handleLaunchFlowLogin()}
+          className="btn-secondary min-h-[34px] px-3 text-xs disabled:opacity-60"
+        >
+          {launchingFlow || flowStatus?.loginInProgress ? (
+            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+          ) : (
+            <Sparkles size={13} aria-hidden="true" />
+          )}
+          <span>{flowStatus?.profileInitialized ? "Reconnect Flow" : "Connect Google Flow"}</span>
+        </button>
       </section>
 
       {/* Local Storage & Folders Configuration */}

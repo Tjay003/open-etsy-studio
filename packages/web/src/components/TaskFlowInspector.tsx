@@ -12,7 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import { Link } from "react-router-dom";
-import type { AgentTaskRecord } from "../lib/types";
+import type { AgentTaskRecord, TaskStageEvent } from "../lib/types";
 
 export interface TaskFlowInspectorProps {
   task: AgentTaskRecord | null;
@@ -165,7 +165,52 @@ function formatDuration(startedAt: string | null, completedAt: string | null): s
   return `${mins}m ${secs % 60}s`;
 }
 
-function getActiveNodeIndex(task: AgentTaskRecord): number {
+function safeParseStageLog(raw: string | null | undefined): TaskStageEvent[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as TaskStageEvent[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapStageToNodeKey(stage: string): string {
+  const s = stage.toLowerCase();
+  if (s === "claim") return "claim";
+  if (s === "sheet") return "sheet";
+  if (s === "vision") return "vision";
+  if (s === "draft") return "draft";
+  if (s === "seo") return "seo";
+  if (s === "scene" || s === "flow-launch" || s === "flow-capture" || s === "flow-topup") {
+    return "scene";
+  }
+  if (s === "scrub") return "scrub";
+  if (s === "done" || s === "cancelled" || s === "watchdog") return "done";
+  return s;
+}
+
+function stageBadgeClass(status: TaskStageEvent["status"]): string {
+  switch (status) {
+    case "done":
+      return "border-ok-fg/40 bg-ok-bg text-ok-fg";
+    case "warn":
+      return "border-[#B45309]/50 bg-warn-bg text-warn-fg";
+    case "failed":
+      return "border-danger-fg/50 bg-danger-bg text-danger-fg";
+    case "started":
+      return "border-accent/60 bg-[#FFF7F2] text-accent-text";
+    default:
+      return "border-hair bg-bg-2 text-muted";
+  }
+}
+
+function getActiveNodeIndex(task: AgentTaskRecord, stageLog: TaskStageEvent[]): number {
+  if (stageLog.length > 0) {
+    const lastKey = mapStageToNodeKey(stageLog[stageLog.length - 1].stage);
+    const foundIdx = FULL_NODES.findIndex((n) => n.key === lastKey);
+    if (foundIdx >= 0) return foundIdx;
+  }
   const pct = Math.max(0, Math.min(100, Math.round(task.progress_percent ?? 0)));
   if (task.status === "completed") return FULL_NODES.length - 1;
   if (task.status === "queued") return 0;
@@ -178,7 +223,31 @@ function getActiveNodeIndex(task: AgentTaskRecord): number {
 export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspectorProps) {
   const [selectedKey, setSelectedKey] = useState<string>("claim");
 
-  const activeIdx = useMemo(() => (task ? getActiveNodeIndex(task) : 0), [task]);
+  const stageLog = useMemo(
+    () =>
+      task
+        ? Array.isArray(task.stage_log)
+          ? task.stage_log
+          : safeParseStageLog(task.stage_log_json)
+        : [],
+    [task],
+  );
+
+  const eventsByNode = useMemo(() => {
+    const map = new Map<string, TaskStageEvent[]>();
+    for (const ev of stageLog) {
+      const key = mapStageToNodeKey(ev.stage);
+      const list = map.get(key) ?? [];
+      list.push(ev);
+      map.set(key, list);
+    }
+    return map;
+  }, [stageLog]);
+
+  const activeIdx = useMemo(
+    () => (task ? getActiveNodeIndex(task, stageLog) : 0),
+    [task, stageLog],
+  );
 
   useEffect(() => {
     if (!task) return;
@@ -210,9 +279,47 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
   const isFlowTask = task.kind === "scene.flow";
   const isSceneOnly = task.kind.startsWith("scene.");
 
+  const projectUrl = useMemo(() => {
+    for (let i = stageLog.length - 1; i >= 0; i--) {
+      const url = stageLog[i]?.metrics?.projectUrl;
+      if (typeof url === "string" && url.trim()) return url.trim();
+    }
+    return typeof resultObj?.projectUrl === "string" && resultObj.projectUrl.trim()
+      ? resultObj.projectUrl.trim()
+      : null;
+  }, [stageLog, resultObj]);
+
   const nodeState = (node: FlowNodeDef, idx: number): NodeVisualState => {
     if (isCopyOnly && (node.key === "scene" || node.key === "scrub")) return "pending";
     if (isSceneOnly && (node.key === "draft" || node.key === "seo")) return "pending";
+
+    if (stageLog.length > 0) {
+      const evs = eventsByNode.get(node.key);
+      if (evs && evs.length > 0) {
+        const last = evs[evs.length - 1];
+        if (last.status === "failed") return "failed";
+        if (last.status === "warn") return "warn";
+        if (last.status === "done") {
+          if (node.key === "scene" && hasFallback) return "warn";
+          return "done";
+        }
+        if (last.status === "started") {
+          return task.status === "completed" ? "done" : "active";
+        }
+        // "info"
+        const hasDone = evs.some((e) => e.status === "done");
+        const hasWarn = evs.some((e) => e.status === "warn");
+        if (hasWarn) return "warn";
+        if (hasDone) return "done";
+        return task.status === "processing" ? "active" : task.status === "completed" ? "done" : "pending";
+      }
+      if (task.status === "completed") {
+        if (node.key === "scene" && hasFallback) return "warn";
+        return "done";
+      }
+      if (task.status === "failed" && idx === activeIdx) return "failed";
+      return "pending";
+    }
 
     if (task.status === "completed") {
       if (node.key === "scene" && hasFallback) return "warn";
@@ -241,17 +348,24 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
 
   const selectedNode = FULL_NODES.find((n) => n.key === selectedKey) ?? FULL_NODES[activeIdx];
   const selectedState = nodeState(selectedNode, FULL_NODES.indexOf(selectedNode));
+  const selectedNodeEvents = eventsByNode.get(selectedNode.key) ?? [];
+  const latestNodeEvent =
+    selectedNodeEvents.length > 0 ? selectedNodeEvents[selectedNodeEvents.length - 1] : null;
+  const selectedToolLabel =
+    selectedNode.key === "scene" && isFlowTask ? "flow-runner.mjs (0 tokens)" : selectedNode.tool;
 
   const thoughtText =
     selectedState === "failed" && task.error_message
       ? task.error_message
-      : selectedNode.key === FULL_NODES[activeIdx].key && task.progress_message
-        ? task.progress_message
-        : selectedNode.key === "scene" && isFlowTask
-          ? "Opens an isolated Google Flow /browser tab (Projects → New project → Agent settings → Image defaults: Nano Banana 3 · 1:1 · x2 · 1k · Medium), generates scenes, downloads, and passes to Sharp EXIF/C2PA scrubber."
-          : selectedNode.key === "scene" && hasFallback
-            ? "Image generator hit quota or pack mode — saved a grounded $0 I2I Prompt Pack in Scenes & Prompts for manual generation + dropzone auto-scrub."
-            : selectedNode.defaultThought;
+      : latestNodeEvent?.note
+        ? latestNodeEvent.note
+        : selectedNode.key === FULL_NODES[activeIdx].key && task.progress_message
+          ? task.progress_message
+          : selectedNode.key === "scene" && isFlowTask
+            ? "Runs deterministic flow-runner.mjs (0 LLM browser tokens) against your signed-in Google Flow profile, captures generated scenes, and passes them through Sharp EXIF/C2PA scrubbing."
+            : selectedNode.key === "scene" && hasFallback
+              ? "Image generator hit quota or pack mode — saved a grounded $0 I2I Prompt Pack in Scenes & Prompts for manual generation + dropzone auto-scrub."
+              : selectedNode.defaultThought;
 
   const statusChipClass =
     task.status === "completed"
@@ -495,7 +609,7 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
                     {node.label}
                   </div>
                   <div className="mt-0.5 truncate font-mono text-[9.5px] text-muted">
-                    {node.key === "scene" && isFlowTask ? "google-flow /browser" : node.tool}
+                    {node.key === "scene" && isFlowTask ? "flow-runner.mjs (0 tokens)" : node.tool}
                   </div>
                   {idx < FULL_NODES.length - 1 && (
                     <span
@@ -520,33 +634,123 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
           </div>
         </div>
 
-        {/* Selected Node Details Footer */}
-        <div className="grid gap-3 border-t-2 border-line bg-bg px-5 py-3.5 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-          <div className="rounded-control border border-line bg-card p-3 shadow-hard-xs">
-            <div className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-accent-text">
-              {selectedNode.label} — Stage Notes
+        {/* Selected Node Details & Live Stage Log Footer */}
+        <div className="space-y-3 border-t-2 border-line bg-bg px-5 py-3.5">
+          <div className="grid gap-3 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+            <div className="rounded-control border border-line bg-card p-3 shadow-hard-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-accent-text">
+                  {selectedNode.label} — Stage Notes
+                </div>
+                {projectUrl && (
+                  <a
+                    href={projectUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded border border-line bg-bg-2 px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink hover:bg-accent-soft"
+                  >
+                    <span>Open Flow Project</span>
+                    <ExternalLink size={10} aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-ink">{thoughtText}</p>
             </div>
-            <p className="mt-1 text-xs leading-relaxed text-ink">{thoughtText}</p>
+
+            <div className="rounded-control border border-line bg-card p-3 shadow-hard-xs">
+              <div className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-muted">
+                Telemetry
+              </div>
+              <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 font-mono text-[11px]">
+                <dt className="text-muted">tool</dt>
+                <dd className="truncate font-semibold text-ink">{selectedToolLabel}</dd>
+                <dt className="text-muted">status</dt>
+                <dd className="font-semibold text-ink">{selectedState}</dd>
+                <dt className="text-muted">kind</dt>
+                <dd className="truncate font-semibold text-ink">{task.kind}</dd>
+                {resultObj && typeof resultObj.seoScore === "number" && (
+                  <>
+                    <dt className="text-muted">seo</dt>
+                    <dd className="font-semibold text-ok-fg">{String(resultObj.seoScore)}/100</dd>
+                  </>
+                )}
+                {latestNodeEvent?.metrics &&
+                  Object.entries(latestNodeEvent.metrics)
+                    .filter(([k]) => k !== "projectUrl")
+                    .slice(0, 3)
+                    .map(([k, v]) => (
+                      <div key={k} className="contents">
+                        <dt className="text-muted">{k}</dt>
+                        <dd className="truncate font-semibold text-ink">{String(v ?? "—")}</dd>
+                      </div>
+                    ))}
+              </dl>
+            </div>
           </div>
 
           <div className="rounded-control border border-line bg-card p-3 shadow-hard-xs">
-            <div className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-muted">
-              Telemetry
-            </div>
-            <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 font-mono text-[11px]">
-              <dt className="text-muted">tool</dt>
-              <dd className="truncate font-semibold text-ink">{selectedNode.tool}</dd>
-              <dt className="text-muted">status</dt>
-              <dd className="font-semibold text-ink">{selectedState}</dd>
-              <dt className="text-muted">kind</dt>
-              <dd className="truncate font-semibold text-ink">{task.kind}</dd>
-              {resultObj && typeof resultObj.seoScore === "number" && (
-                <>
-                  <dt className="text-muted">seo</dt>
-                  <dd className="font-semibold text-ok-fg">{String(resultObj.seoScore)}/100</dd>
-                </>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <div className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-muted">
+                Live Stage Log ({stageLog.length})
+              </div>
+              {projectUrl && (
+                <a
+                  href={projectUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-accent-text hover:underline"
+                >
+                  <span>Open Flow Project ↗</span>
+                </a>
               )}
-            </dl>
+            </div>
+            {stageLog.length === 0 ? (
+              <p className="font-mono text-[11px] text-muted">
+                No stage events recorded yet — showing percentage-based estimate.
+              </p>
+            ) : (
+              <ul className="max-h-28 space-y-1 overflow-y-auto pr-1 font-mono text-[11px]">
+                {stageLog.map((ev, i) => {
+                  const time = ev.ts
+                    ? new Date(ev.ts).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                      })
+                    : "—";
+                  const evProjectUrl =
+                    typeof ev.metrics?.projectUrl === "string" && ev.metrics.projectUrl.trim()
+                      ? ev.metrics.projectUrl.trim()
+                      : null;
+                  return (
+                    <li
+                      key={`${ev.ts}-${ev.stage}-${i}`}
+                      className="flex flex-wrap items-baseline gap-2 border-b border-hair/60 pb-1 last:border-b-0 last:pb-0"
+                    >
+                      <span className="shrink-0 text-[10px] text-muted">{time}</span>
+                      <span
+                        className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0 text-[9.5px] font-bold uppercase ${stageBadgeClass(
+                          ev.status,
+                        )}`}
+                      >
+                        {ev.stage}
+                      </span>
+                      <span className="min-w-0 flex-1 font-sans text-xs text-ink">{ev.note}</span>
+                      {evProjectUrl && (
+                        <a
+                          href={evProjectUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="shrink-0 font-mono text-[10px] font-bold text-accent-text hover:underline"
+                        >
+                          Open Flow Project ↗
+                        </a>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
         </div>
       </div>

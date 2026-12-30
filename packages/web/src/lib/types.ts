@@ -5,6 +5,7 @@ import type {
   PricingRounding,
   SceneSlotConfig,
   SiblingOverlapWarning,
+  TaskStageEvent,
 } from "@open-etsy-studio/core/browser";
 
 export interface ShopRecord {
@@ -238,6 +239,15 @@ export type AgentTaskStatus =
   | "cancelled"
   | string;
 
+export interface FlowStatusInfo {
+  browserFound: boolean;
+  browserName: string | null;
+  profileDir: string;
+  profileInitialized: boolean;
+  loginInProgress: boolean;
+  activeTaskIds: string[];
+}
+
 export interface AgentTaskRecord {
   id: string;
   shop_id: string;
@@ -248,6 +258,8 @@ export interface AgentTaskRecord {
   progress_message: string | null;
   payload_json?: string | null;
   result_json?: string | null;
+  stage_log?: TaskStageEvent[];
+  stage_log_json?: string | null;
   error_message: string | null;
   created_at: string;
   started_at: string | null;
@@ -284,6 +296,9 @@ export interface ProductListItem {
     variation?: number;
   };
   sceneCount?: number;
+  expectedSceneCount?: number;
+  missingSceneCount?: number;
+  missingSlotIds?: string[];
   hasPromptPack?: boolean;
   latestDraft?: DraftRecord | null;
   latestTask?: AgentTaskRecord | null;
@@ -337,7 +352,7 @@ export interface ScrubberResultItem {
   audit: ScrubAudit;
 }
 
-export type { ListingEvidenceV1, ListingExportRow };
+export type { ListingEvidenceV1, ListingExportRow, TaskStageEvent };
 
 export function parseTags(draft: DraftRecord | null | undefined): string[] {
   if (!draft) return [];

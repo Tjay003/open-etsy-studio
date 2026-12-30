@@ -132,6 +132,7 @@ export function StudioPage({
   );
   const [promptSlots, setPromptSlots] = useState<PromptPackSlot[]>([]);
   const [savingPrompts, setSavingPrompts] = useState(false);
+  const [startingFlowDirect, setStartingFlowDirect] = useState(false);
 
   const [detailsCost, setDetailsCost] = useState("");
   const [detailsCustomPrice, setDetailsCustomPrice] = useState("");
@@ -525,6 +526,34 @@ export function StudioPage({
       });
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleRunFlowDirect = async (onlyMissingSlots: boolean) => {
+    if (!product) return;
+    setStartingFlowDirect(true);
+    try {
+      await studioApi.runFlowDirect({
+        productIds: [product.id],
+        shopId: activeShop?.id,
+        onlyMissingSlots,
+        flowConfig: DEFAULT_GOOGLE_FLOW_CONFIG as unknown as Record<string, unknown>,
+      });
+      onToast({
+        tone: "ok",
+        title: onlyMissingSlots
+          ? "Filling missing scenes via Flow"
+          : "Started Google Flow direct runner",
+        detail: "Running flow-runner.mjs (0 LLM browser tokens).",
+      });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not start Google Flow runner",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setStartingFlowDirect(false);
     }
   };
 
@@ -1516,6 +1545,29 @@ export function StudioPage({
                     <Sparkles size={12} aria-hidden="true" />
                     <span>Copy + Flow</span>
                   </button>
+                  {(() => {
+                    const existingCount = sceneVariants.length;
+                    const missingCount = product.missingSceneCount ?? 0;
+                    const fillMissingOnly = missingCount > 0 && existingCount > 0;
+                    return (
+                      <button
+                        type="button"
+                        disabled={startingFlowDirect}
+                        title="Run deterministic flow-runner.mjs directly without an AI chat open"
+                        onClick={() => void handleRunFlowDirect(fillMissingOnly)}
+                        className="btn-secondary min-h-[30px] px-2.5 text-[11px] disabled:opacity-60"
+                      >
+                        {startingFlowDirect ? (
+                          <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Sparkles size={12} aria-hidden="true" />
+                        )}
+                        <span>
+                          {fillMissingOnly ? `Fill ${missingCount} Missing` : "Run Flow Direct"}
+                        </span>
+                      </button>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => void handleQueueTask("scene.prompts")}

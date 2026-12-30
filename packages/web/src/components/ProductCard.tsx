@@ -6,6 +6,7 @@ import {
   Eye,
   Image as ImageIcon,
   RotateCcw,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import {
@@ -26,6 +27,7 @@ export interface ProductCardProps {
   onSaveCustomPrice: (product: ProductListItem, price: string | null) => Promise<void>;
   onSaveCost?: (product: ProductListItem, cost: string | null) => Promise<void>;
   onViewDetails?: (product: ProductListItem) => void;
+  onFillMissingScenes?: (product: ProductListItem) => void;
   onTrash: (product: ProductListItem) => void;
   onRestore: (product: ProductListItem) => void;
   onDeleteForever: (product: ProductListItem) => void;
@@ -40,6 +42,7 @@ export function ProductCard({
   onSaveCustomPrice,
   onSaveCost,
   onViewDetails,
+  onFillMissingScenes,
   onTrash,
   onRestore,
   onDeleteForever,
@@ -62,6 +65,8 @@ export function ProductCard({
 
   const displayTitle = product.latestDraft?.title || product.title;
   const sceneCount = product.sceneCount ?? 0;
+  const expectedSceneCount = product.expectedSceneCount ?? 0;
+  const missingSceneCount = product.missingSceneCount ?? 0;
   const photoCount = product.imageCounts?.total ?? 0;
 
   const statusChip = isTrashed
@@ -139,10 +144,29 @@ export function ProductCard({
                 SEO {product.latestDraft.quality_score}
               </span>
             )}
-            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted">
+            <span
+              className={`inline-flex items-center gap-1 font-mono text-[11px] ${
+                expectedSceneCount > 0 && missingSceneCount > 0
+                  ? "font-bold text-warn-fg"
+                  : "text-muted"
+              }`}
+            >
               <ImageIcon size={12} aria-hidden="true" />
-              {sceneCount} scenes · {photoCount} raw
+              {expectedSceneCount > 0
+                ? `${sceneCount}/${expectedSceneCount} scenes`
+                : `${sceneCount} scenes`}{" "}
+              · {photoCount} raw
             </span>
+            {!isTrashed && missingSceneCount > 0 && onFillMissingScenes && (
+              <button
+                type="button"
+                onClick={() => onFillMissingScenes(product)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#B45309]/60 bg-warn-bg px-2 py-0.5 font-mono text-[10px] font-bold text-warn-fg hover:opacity-90"
+              >
+                <Sparkles size={10} aria-hidden="true" />
+                <span>Fill {missingSceneCount} missing</span>
+              </button>
+            )}
           </div>
 
           {onViewDetails && (

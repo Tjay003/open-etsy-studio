@@ -400,7 +400,12 @@ export function CatalogPage({
         kind: queueKind,
         payload:
           queueKind === "scene.flow"
-            ? { engine: "google_flow", flowConfig: DEFAULT_GOOGLE_FLOW_CONFIG }
+            ? {
+                engine: "google_flow",
+                includeCopywriting: true,
+                useAllInOnePrompt: true,
+                flowConfig: DEFAULT_GOOGLE_FLOW_CONFIG,
+              }
             : undefined,
       });
       onToast({
@@ -418,6 +423,28 @@ export function CatalogPage({
       onToast({
         tone: "error",
         title: "Could not queue tasks",
+        detail: err instanceof Error ? err.message : undefined,
+      });
+    }
+  };
+
+  const handleFillMissingScenes = async (product: ProductListItem) => {
+    try {
+      await studioApi.runFlowDirect({
+        productIds: [product.id],
+        shopId: activeShop?.id,
+        onlyMissingSlots: true,
+        flowConfig: DEFAULT_GOOGLE_FLOW_CONFIG as unknown as Record<string, unknown>,
+      });
+      onToast({
+        tone: "ok",
+        title: `Filling ${product.missingSceneCount ?? "missing"} scene(s) via Flow`,
+        detail: `${formatItemNumber(product.item_number)} started in flow-runner.mjs.`,
+      });
+    } catch (err: unknown) {
+      onToast({
+        tone: "error",
+        title: "Could not start Google Flow runner",
         detail: err instanceof Error ? err.message : undefined,
       });
     }
@@ -769,6 +796,7 @@ export function CatalogPage({
               onSaveCustomPrice={handleSaveCustomPrice}
               onSaveCost={handleSaveCost}
               onViewDetails={(p) => setDetailsProductId(p.id)}
+              onFillMissingScenes={(p) => void handleFillMissingScenes(p)}
               onTrash={(p) => setConfirmState({ mode: "trash", productIds: [p.id] })}
               onRestore={(p) => void handleTrashBulk([p.id], false)}
               onDeleteForever={(p) => setConfirmState({ mode: "delete-forever", productIds: [p.id] })}

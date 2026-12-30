@@ -4,6 +4,7 @@ import type {
   AgentTaskRecord,
   ContactSheetResponse,
   DraftRecord,
+  FlowStatusInfo,
   ListingExportRow,
   ProductDetailResponse,
   ProductFilterStatus,
@@ -442,6 +443,28 @@ export const studioApi = {
       shopId ? `/api/tasks/history?shopId=${encodeURIComponent(shopId)}` : "/api/tasks/history",
       { method: "DELETE" },
       "Could not clear task history",
+    ),
+
+  getFlowStatus: () =>
+    apiRequest<FlowStatusInfo>("/api/flow/status", undefined, "Could not load Google Flow status"),
+
+  launchFlowLogin: () =>
+    apiRequest<{ ok: boolean } & FlowStatusInfo>(
+      "/api/flow/login",
+      jsonInit("POST", {}),
+      "Could not open Google Flow sign-in window",
+    ),
+
+  runFlowDirect: (payload: {
+    productIds: string[];
+    shopId?: string;
+    onlyMissingSlots?: boolean;
+    flowConfig?: Record<string, unknown>;
+  }) =>
+    apiRequest<{ ok: boolean; tasks: AgentTaskRecord[]; started: boolean }>(
+      "/api/flow/run",
+      jsonInit("POST", payload),
+      "Could not start Google Flow runner",
     ),
 
   scrubFiles: async (files: File[], outputFormat = "keep") => {

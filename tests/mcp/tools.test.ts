@@ -72,9 +72,9 @@ describe("@open-etsy-studio/mcp tools end-to-end", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("exposes all 16 required studio_* tools", () => {
+  it("exposes all 17 required studio_* tools", () => {
     const names = STUDIO_TOOLS.map((tool) => tool.name);
-    expect(names).toHaveLength(16);
+    expect(names).toHaveLength(17);
     expect(names).toEqual([
       "studio_status",
       "studio_shop_list",
@@ -83,6 +83,7 @@ describe("@open-etsy-studio/mcp tools end-to-end", () => {
       "studio_product_list",
       "studio_product_get",
       "studio_product_build_contact_sheet",
+      "studio_product_prepare_bundle",
       "studio_draft_save",
       "studio_draft_approve",
       "studio_scene_prepare",
@@ -462,8 +463,9 @@ describe("@open-etsy-studio/mcp tools end-to-end", () => {
 
     registerStudioTools(mockServer, ctx);
 
-    expect(handlers.size).toBe(16);
+    expect(handlers.size).toBe(17);
     expect(handlers.has("studio_status")).toBe(true);
+    expect(handlers.has("studio_product_prepare_bundle")).toBe(true);
     expect(handlers.has("studio_tasks_wait")).toBe(true);
     expect(handlers.get("studio_draft_save")?.schemaKeys).toContain("productId");
 

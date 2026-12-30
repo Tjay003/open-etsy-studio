@@ -47,6 +47,7 @@ import {
   getSceneVariant,
   getShop,
   getStudioConfigPath,
+  getTask,
   HEIC_UPLOAD_MESSAGE,
   inspectStorageFolder,
   isAgentConnected,
@@ -64,6 +65,7 @@ import {
   openStudioDb,
   orderGalleryPhotos,
   OVERSIZE_UPLOAD_MESSAGE,
+  reapStaleProcessingTasks,
   removeMigratedDataDirSource,
   removeServerDiscovery,
   reorderScenes,
@@ -108,6 +110,11 @@ import {
   type TaskStatus,
 } from "@open-etsy-studio/core";
 import { LiveBridgeHub } from "./bridge.js";
+import {
+  buildFlowManifest,
+  createFlowService,
+  type FlowConfigInput,
+} from "./flow-service.js";
 import { SSE_KEEPALIVE_INTERVAL_MS, StudioSseBus } from "./sse.js";
 
 const DEFAULT_WEB_DIST_DIR = path.resolve(
@@ -770,6 +777,13 @@ const cancelTasksSchema = z.object({
   shopId: z.string().optional(),
 });
 
+const flowRunSchema = z.object({
+  productIds: z.array(z.string().min(1)).min(1),
+  shopId: z.string().optional(),
+  onlyMissingSlots: z.boolean().optional(),
+  flowConfig: z.record(z.unknown()).optional(),
+});
+
 const extensionIngestSchema = z.object({
   shopId: z.string().optional(),
   sourceUrl: z.string().optional().default(""),
@@ -822,6 +836,30 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
   const sseBus = options.sseBus ?? new StudioSseBus();
   const ownsLiveBridge = !options.liveBridge;
   const liveBridge = options.liveBridge ?? new LiveBridgeHub();
+  const flowService = createFlowService({
+    db,
+    assetStore,
+    dataDir,
+    sseBus,
+    repoRoot: getDefaultRepoRoot(),
+  });
+  const watchdogTimer = setInterval(() => {
+    try {
+      const reaped = reapStaleProcessingTasks(db);
+      for (const t of reaped) {
+        sseBus.broadcast({
+          type: "task.updated",
+          shopId: t.shop_id,
+          productId: t.product_id,
+          taskId: t.id,
+          payload: { status: t.status, reaped: true },
+        });
+      }
+    } catch {
+      // Never crash server on watchdog tick.
+    }
+  }, 60_000);
+  watchdogTimer.unref?.();
   const countQueuedTasks = () =>
     (
       db
@@ -1711,6 +1749,13 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
         }
       }
 
+      if (detail.images.length > 0) {
+        void buildProductContactSheet(db, detail.product.id, {
+          assetStore,
+          allowRemoteFetch: false,
+        }).catch(() => {});
+      }
+
       sseBus.broadcast({
         type: "product.created",
         shopId: detail.product.shop_id,
@@ -1804,6 +1849,13 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
         updateProduct(db, detail.product.id, { sizing_image_ids: merged });
         detail = getProductDetail(db, detail.product.id, { assetStore })!;
       }
+    }
+
+    if (detail.images.length > 0) {
+      void buildProductContactSheet(db, detail.product.id, {
+        assetStore,
+        allowRemoteFetch: false,
+      }).catch(() => {});
     }
 
     sseBus.broadcast({
@@ -2274,6 +2326,78 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     return c.json({ promptPack });
   });
 
+  app.get("/api/products/:productId/flow-manifest", (c) => {
+    const productId = c.req.param("productId");
+    const rawSlots = c.req.query("slots") ?? "";
+    const slots = rawSlots
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const manifest = buildFlowManifest(
+      db,
+      assetStore,
+      productId,
+      slots.length > 0 ? slots : undefined
+    );
+    return c.json(manifest);
+  });
+
+  app.get("/api/flow/status", (c) => {
+    return c.json(flowService.getStatus());
+  });
+
+  app.post("/api/flow/login", (c) => {
+    flowService.launchLogin();
+    return c.json({ ok: true, ...flowService.getStatus() });
+  });
+
+  app.post("/api/flow/run", async (c) => {
+    const body = flowRunSchema.parse(await c.req.json());
+    const firstDetail = getProductDetail(db, body.productIds[0]!, { assetStore });
+    if (!firstDetail) throw new NotFoundError("Product");
+    const shopId = body.shopId?.trim() || firstDetail.product.shop_id;
+    requireShop(db, shopId);
+
+    const tasks = enqueueTasks(
+      db,
+      body.productIds.map((pid) => ({
+        shopId,
+        productId: pid,
+        kind: "scene.flow" as TaskKind,
+        payload: {
+          engine: "google_flow",
+          serverManaged: true,
+          onlyMissingSlots: Boolean(body.onlyMissingSlots),
+          flowConfig: body.flowConfig ?? null,
+        },
+      }))
+    );
+
+    sseBus.broadcast({
+      type: "task.queued",
+      shopId,
+      taskId: tasks[0]?.id ?? null,
+      payload: { count: tasks.length, kind: "scene.flow" },
+    });
+
+    try {
+      void Promise.resolve(
+        flowService.runFlowTasks({
+          tasks,
+          flowConfig: body.flowConfig as FlowConfigInput | undefined,
+          onlyMissingSlots: Boolean(body.onlyMissingSlots),
+          serverUrl: runtimeServerUrl,
+        })
+      ).catch((err) => {
+        console.error("[studio-server] flowService.runFlowTasks failed:", err);
+      });
+    } catch (err) {
+      console.error("[studio-server] flowService.runFlowTasks failed:", err);
+    }
+
+    return c.json({ ok: true, tasks, started: true }, 202);
+  });
+
   app.get("/api/products/:productId/flow-bundle", async (c) => {
     const productId = c.req.param("productId");
     const detail = getProductDetail(db, productId, { assetStore });
@@ -2480,11 +2604,24 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     return c.json({ ok: true, deleted });
   });
 
+  app.get("/api/tasks/:taskId", (c) => {
+    const taskId = c.req.param("taskId");
+    const task = getTask(db, taskId);
+    if (!task) throw new NotFoundError("Task");
+    return c.json({ task });
+  });
+
   app.post("/api/tasks/:taskId/cancel", (c) => {
     const taskId = c.req.param("taskId");
+    flowService.cancelTask(taskId);
     const task = updateTask(db, taskId, {
       status: "cancelled",
       progressMessage: "Cancelled by user.",
+      stageEvent: {
+        stage: "cancelled",
+        status: "warn",
+        note: "Cancelled by user.",
+      },
     });
     sseBus.broadcast({
       type: "task.updated",
@@ -2757,6 +2894,13 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
       }
     }
 
+    if (detail.images.length > 0) {
+      void buildProductContactSheet(db, detail.product.id, {
+        assetStore,
+        allowRemoteFetch: false,
+      }).catch(() => {});
+    }
+
     let taskIds: string[] = [];
     if (body.autoQueueTask) {
       const kind: TaskKind =
@@ -2880,6 +3024,8 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
   });
 
   const close = () => {
+    clearInterval(watchdogTimer);
+    flowService.close();
     if (ownsLiveBridge) liveBridge.close();
     if (ownsSseBus) sseBus.close();
     if (runtime.ownsDb) closeStudioDb(runtime.db);

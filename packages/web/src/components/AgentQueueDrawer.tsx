@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Clock, GitBranch, Loader2, RotateCcw, Trash2, X, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, GitBranch, Loader2, RotateCcw, Sparkles, Trash2, X, XCircle } from "lucide-react";
 import { studioApi } from "../lib/api";
-import type { AgentTaskRecord } from "../lib/types";
+import type { AgentTaskRecord, FlowStatusInfo } from "../lib/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { TaskFlowInspector } from "./TaskFlowInspector";
 
@@ -59,6 +59,21 @@ export function AgentQueueDrawer({
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [inspectedTaskId, setInspectedTaskId] = useState<string | null>(null);
+  const [flowStatus, setFlowStatus] = useState<FlowStatusInfo | null>(null);
+  const [launchingFlow, setLaunchingFlow] = useState(false);
+
+  const handleLaunchFlowLogin = async () => {
+    setLaunchingFlow(true);
+    setError(null);
+    try {
+      const next = await studioApi.launchFlowLogin();
+      setFlowStatus(next);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not open Google Flow sign-in window");
+    } finally {
+      setLaunchingFlow(false);
+    }
+  };
 
   const handleCancelTask = async (taskId: string) => {
     setCancellingId(taskId);
@@ -105,6 +120,14 @@ export function AgentQueueDrawer({
       })
       .finally(() => {
         if (active) setLoading(false);
+      });
+    studioApi
+      .getFlowStatus()
+      .then((info) => {
+        if (active) setFlowStatus(info);
+      })
+      .catch(() => {
+        if (active) setFlowStatus(null);
       });
     return () => {
       active = false;
@@ -193,6 +216,39 @@ export function AgentQueueDrawer({
               className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-control border border-line bg-card text-ink hover:bg-bg"
             >
               <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hair bg-bg-2/60 px-5 py-2">
+            <div className="flex items-center gap-2 text-xs">
+              {flowStatus?.profileInitialized ? (
+                <span className="chip border-line bg-ok-bg text-ok-fg">
+                  <Sparkles size={11} aria-hidden="true" />
+                  <span>Google Flow Ready</span>
+                </span>
+              ) : (
+                <span className="chip border-hair bg-card text-muted">
+                  <span>{flowStatus ? "Flow not signed in" : "Flow status unavailable"}</span>
+                </span>
+              )}
+              {flowStatus?.loginInProgress && (
+                <Loader2 size={13} className="animate-spin text-accent-text" aria-hidden="true" />
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={launchingFlow || Boolean(flowStatus?.loginInProgress)}
+              onClick={() => void handleLaunchFlowLogin()}
+              className="btn-secondary min-h-[28px] px-2.5 text-[11px] disabled:opacity-60"
+            >
+              {launchingFlow || flowStatus?.loginInProgress ? (
+                <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles size={12} aria-hidden="true" />
+              )}
+              <span>
+                {flowStatus?.profileInitialized ? "Reconnect Flow" : "Connect Google Flow"}
+              </span>
             </button>
           </div>
 
