@@ -774,24 +774,33 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
       const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
 
       if (isFlow) {
+        const latest = getTask(db, task.id);
+        const copyDoneEvent = {
+          stage: "copy",
+          status: "done" as const,
+          note: `${firstRun.provider} finished in ${aiSec}s${healedCount > 0 ? ` · ${healedCount} auto-fix` : ""}${retried ? " (polished)" : ""}.`,
+          metrics: {
+            durationSec: aiSec,
+            provider: firstRun.provider,
+            model: firstRun.model,
+            speedProfile: config.speedProfile,
+            seoScore: finalScore ?? 0,
+            healedCount,
+            retried,
+          },
+        };
+        if (latest && (latest.status === "failed" || latest.status === "cancelled")) {
+          pushProgress(task.id, {
+            status: latest.status,
+            stageEvent: copyDoneEvent,
+          });
+          return null;
+        }
         return pushProgress(task.id, {
           status: "processing",
           progressPercent: 45,
           progressMessage: `Copy (${finalScore ?? "—"}/100) + ${promptCount} prompts ready (${aiSec}s). Handing off to Google Flow...`,
-          stageEvent: {
-            stage: "copy",
-            status: "done",
-            note: `${firstRun.provider} finished in ${aiSec}s${healedCount > 0 ? ` · ${healedCount} auto-fix` : ""}${retried ? " (polished)" : ""}.`,
-            metrics: {
-              durationSec: aiSec,
-              provider: firstRun.provider,
-              model: firstRun.model,
-              speedProfile: config.speedProfile,
-              seoScore: finalScore ?? 0,
-              healedCount,
-              retried,
-            },
-          },
+          stageEvent: copyDoneEvent,
         });
       }
 
@@ -892,14 +901,35 @@ export function createCliWorkerService(options: CliWorkerServiceOptions): CliWor
 
     const unstartedFlowTasks = readyFlowTasks.filter((t) => !preWarmedTaskIds.has(t.id));
     if (unstartedFlowTasks.length > 0) {
-      const firstPayload = (unstartedFlowTasks[0]?.payload ?? {}) as Record<string, unknown>;
-      const rawCfg = firstPayload.flowConfig as FlowConfigInput | undefined;
-      flowService.runFlowTasks({
-        tasks: unstartedFlowTasks,
-        flowConfig: rawCfg,
-        onlyMissingSlots: Boolean(firstPayload.onlyMissingSlots),
-        serverUrl,
-      });
+      const flowStatus = flowService.getStatus();
+      if (flowStatus.rateLimited) {
+        const message =
+          flowStatus.rateLimitMessage ||
+          "Google Flow hit a rate or quota limit and was stopped. Your SEO copy and $0 I2I Prompt Pack are still saved—wait for your Flow limit to reset before retrying.";
+        for (const t of unstartedFlowTasks) {
+          pushProgress(t.id, {
+            status: "failed",
+            progressMessage: "Google Flow rate limit reached — Flow stopped.",
+            result: { status: "rate_limited", rateLimited: true, error: message },
+            errorMessage: message,
+            stageEvent: {
+              stage: "flow.rate_limit",
+              status: "failed",
+              note: message,
+              metrics: { rateLimited: true },
+            },
+          });
+        }
+      } else {
+        const firstPayload = (unstartedFlowTasks[0]?.payload ?? {}) as Record<string, unknown>;
+        const rawCfg = firstPayload.flowConfig as FlowConfigInput | undefined;
+        flowService.runFlowTasks({
+          tasks: unstartedFlowTasks,
+          flowConfig: rawCfg,
+          onlyMissingSlots: Boolean(firstPayload.onlyMissingSlots),
+          serverUrl,
+        });
+      }
     }
   };
 

@@ -490,6 +490,13 @@ export const studioApi = {
       "Could not verify Google Flow session",
     ),
 
+  clearFlowRateLimit: () =>
+    apiRequest<{ ok: boolean } & FlowStatusInfo>(
+      "/api/flow/clear-limit",
+      jsonInit("POST", {}),
+      "Could not clear Google Flow notice",
+    ),
+
   runFlowDirect: (payload: {
     productIds: string[];
     shopId?: string;

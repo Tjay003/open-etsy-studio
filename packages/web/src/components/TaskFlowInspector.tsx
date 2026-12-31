@@ -376,12 +376,18 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
 
   const pct = Math.max(0, Math.min(100, Math.round(task.progress_percent ?? 0)));
   const combinedText = `${task.progress_message ?? ""} ${task.error_message ?? ""} ${task.result_json ?? ""}`.toLowerCase();
+  const isRateLimited =
+    combinedText.includes("rate_limited") ||
+    combinedText.includes("rate or quota limit") ||
+    combinedText.includes("rate limit reached") ||
+    stageLog.some((e) => e.stage === "flow.rate_limit");
   const hasFallback =
-    combinedText.includes("429") ||
-    combinedText.includes("quota") ||
-    combinedText.includes("prompt pack") ||
-    combinedText.includes("i2i") ||
-    combinedText.includes("manual_i2i");
+    !isRateLimited &&
+    (combinedText.includes("429") ||
+      combinedText.includes("quota") ||
+      combinedText.includes("prompt pack") ||
+      combinedText.includes("i2i") ||
+      combinedText.includes("manual_i2i"));
 
   const isCopyOnly = task.kind.startsWith("copywriting") || task.kind === "listing.audit";
   const isFlowTask = task.kind === "scene.flow";
@@ -480,7 +486,9 @@ export function TaskFlowInspector({ task, kindLabel, onClose }: TaskFlowInspecto
       : task.status === "processing"
         ? `Working · ${pct}%`
         : task.status === "failed"
-          ? "Failed"
+          ? isRateLimited
+            ? "Stopped · Rate Limit"
+            : "Failed"
           : task.status === "cancelled"
             ? "Cancelled"
             : "Queued";

@@ -27,14 +27,21 @@ const KIND_LABELS: Record<string, string> = {
   "shop.analyze_slot_theme": "Analyze Slot Theme",
 };
 
-function taskBadge(status: string) {
-  switch (status) {
+function isRateLimitedTask(task: AgentTaskRecord): boolean {
+  const combined = `${task.progress_message ?? ""} ${task.error_message ?? ""} ${task.result_json ?? ""}`.toLowerCase();
+  return combined.includes("rate_limited") || combined.includes("rate or quota limit") || combined.includes("rate limit reached");
+}
+
+function taskBadge(task: AgentTaskRecord) {
+  switch (task.status) {
     case "completed":
       return { className: "bg-ok-bg text-ok-fg", label: "Completed" };
     case "processing":
       return { className: "bg-info-bg text-info-fg", label: "Working" };
     case "failed":
-      return { className: "bg-danger-bg text-danger-fg", label: "Failed" };
+      return isRateLimitedTask(task)
+        ? { className: "bg-warn-bg text-warn-fg", label: "Rate Limited" }
+        : { className: "bg-danger-bg text-danger-fg", label: "Failed" };
     case "cancelled":
       return { className: "bg-bg-2 text-muted", label: "Cancelled" };
     default:
@@ -82,6 +89,16 @@ export function AgentQueueDrawer({
       setError(err instanceof Error ? err.message : "Could not open Google Flow sign-in window");
     } finally {
       setLaunchingFlow(false);
+    }
+  };
+
+  const handleClearRateLimit = async () => {
+    setError(null);
+    try {
+      const next = await studioApi.clearFlowRateLimit();
+      setFlowStatus(next);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not dismiss Google Flow notice");
     }
   };
 
@@ -243,7 +260,11 @@ export function AgentQueueDrawer({
           <div className="space-y-1.5 border-b border-hair bg-bg-2/60 px-5 py-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs">
-                {flowStatus?.signedIn ? (
+                {flowStatus?.rateLimited ? (
+                  <span className="chip border-line bg-warn-bg text-warn-fg">
+                    <span>Flow Rate-Limited</span>
+                  </span>
+                ) : flowStatus?.signedIn ? (
                   <span className="chip border-line bg-ok-bg text-ok-fg">
                     <Sparkles size={11} aria-hidden="true" />
                     <span>Google Flow Ready</span>
@@ -305,6 +326,21 @@ export function AgentQueueDrawer({
             {!flowStatus?.signedIn && !flowStatus?.loginInProgress && flowStatus?.lastLoginError && (
               <p className="text-[11px] font-medium text-danger-fg">{flowStatus.lastLoginError}</p>
             )}
+            {flowStatus?.rateLimited && flowStatus.rateLimitMessage && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-2 rounded-control border border-[#B45309] bg-warn-bg px-2.5 py-2 text-[11px] text-warn-fg"
+              >
+                <p className="font-medium leading-snug">{flowStatus.rateLimitMessage}</p>
+                <button
+                  type="button"
+                  onClick={() => void handleClearRateLimit()}
+                  className="shrink-0 cursor-pointer rounded border border-[#B45309]/50 bg-card px-1.5 py-0.5 text-[10px] font-bold text-warn-fg hover:bg-bg"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 border-b border-hair bg-card px-5 py-2.5">
@@ -354,7 +390,7 @@ export function AgentQueueDrawer({
               </div>
             ) : (
               tasks.map((task) => {
-                const badge = taskBadge(task.status);
+                const badge = taskBadge(task);
                 const pct = Math.max(0, Math.min(100, Math.round(task.progress_percent ?? 0)));
                 return (
                   <div

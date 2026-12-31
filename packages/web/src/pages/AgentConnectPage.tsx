@@ -999,6 +999,26 @@ export function AgentConnectPage({
         {!flowStatus?.signedIn && flowStatus?.lastLoginError && (
           <p className="text-xs font-medium text-danger-fg">{flowStatus.lastLoginError}</p>
         )}
+        {flowStatus?.rateLimited && flowStatus.rateLimitMessage && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-start justify-between gap-2 rounded-control border border-[#B45309] bg-warn-bg px-3 py-2.5 text-xs text-warn-fg"
+          >
+            <p className="font-medium leading-snug">{flowStatus.rateLimitMessage}</p>
+            <button
+              type="button"
+              onClick={() => {
+                void studioApi
+                  .clearFlowRateLimit()
+                  .then((next) => setFlowStatus(next))
+                  .catch(() => {});
+              }}
+              className="btn-secondary min-h-[28px] px-2.5 text-[11px]"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Local Storage & Folders Configuration */}

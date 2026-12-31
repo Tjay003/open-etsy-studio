@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { studioApi, useStudioEvents } from "./lib/api";
@@ -23,6 +23,7 @@ function StudioRouter() {
   const [queueOpen, setQueueOpen] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const [lastEvent, setLastEvent] = useState<StudioEventPayload | null>(null);
+  const lastRateLimitToastAtRef = useRef<string | null>(null);
   const { toast, showToast, dismissToast } = useToast();
 
   const refreshStatus = useCallback(async () => {
@@ -45,9 +46,28 @@ function StudioRouter() {
     (event: StudioEventPayload) => {
       setLastEvent(event);
       setRefreshToken((n) => n + 1);
+      if (event.type === "flow.status" && event.payload?.rateLimited === true) {
+        const key = String(event.payload.rateLimitedAt ?? event.timestamp ?? "");
+        if (key && lastRateLimitToastAtRef.current !== key) {
+          lastRateLimitToastAtRef.current = key;
+          const detail =
+            (typeof event.payload.rateLimitMessage === "string" &&
+              event.payload.rateLimitMessage.trim()) ||
+            event.message ||
+            "Google Flow was stopped because of a rate or quota limit. Your saved SEO copy and $0 I2I Prompt Pack are still intact.";
+          showToast({
+            tone: "error",
+            title: "Google Flow rate limit reached — Flow stopped",
+            detail,
+            actionLabel: "Open Queue",
+            onAction: () => setQueueOpen(true),
+            autoDismissMs: 12000,
+          });
+        }
+      }
       void refreshStatus();
     },
-    [refreshStatus],
+    [refreshStatus, showToast],
   );
 
   const { connected: sseConnected } = useStudioEvents(handleEvent);

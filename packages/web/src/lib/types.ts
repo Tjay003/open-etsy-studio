@@ -103,7 +103,10 @@ export interface StudioEventPayload {
   shopId?: string;
   productId?: string;
   taskId?: string;
+  message?: string;
+  payload?: Record<string, unknown>;
   ts: string;
+  timestamp?: string;
 }
 
 export type ProductStatus = "draft" | "approved" | "published" | string;
@@ -263,6 +266,9 @@ export interface FlowStatusInfo {
   signedIn?: boolean;
   verifiedAt?: string | null;
   lastLoginError?: string | null;
+  rateLimited?: boolean;
+  rateLimitMessage?: string | null;
+  rateLimitedAt?: string | null;
   loginInProgress: boolean;
   activeTaskIds: string[];
 }

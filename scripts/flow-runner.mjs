@@ -21,6 +21,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  classifyFlowHttpResponse,
+  formatFlowRateLimitError,
+  matchFlowRateLimitText,
+} from "./flow-rate-limit.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1317,7 +1322,192 @@ async function extractGeneratedTiles(context, page, state, bundle, expectedCount
   }
 }
 
-async function waitForImagesWithCancel(page, state, targetTotalCount, maxWaitMs, opts, taskId) {
+function triggerRateLimitAbort(opts, { reason, code, source, productId } = {}) {
+  if (!opts) return null;
+  if (!opts.rateLimitAbort) {
+    opts.rateLimitAbort = {
+      triggered: false,
+      reason: null,
+      code: null,
+      source: null,
+      detectedAt: null,
+    };
+  }
+  const cleanReason =
+    typeof reason === "string" && reason.trim()
+      ? reason.trim().replace(/\s+/g, " ")
+      : "Google Flow rate or quota limit detected.";
+  if (!opts.rateLimitAbort.triggered) {
+    opts.rateLimitAbort.triggered = true;
+    opts.rateLimitAbort.reason = cleanReason;
+    opts.rateLimitAbort.code = code || "RATE_LIMITED";
+    opts.rateLimitAbort.source = source || "dom";
+    opts.rateLimitAbort.detectedAt = new Date().toISOString();
+    console.log(`[flow-runner] [${productId || "batch"}] RATE_LIMITED: ${cleanReason}`);
+  }
+  return opts.rateLimitAbort;
+}
+
+function attachFlowRateLimitMonitor(page, opts, productId) {
+  const onResponse = (response) => {
+    try {
+      if (opts?.rateLimitAbort?.triggered) return;
+      const status = response.status();
+      if (status !== 429 && status !== 400 && status !== 402 && status !== 403 && status !== 503) {
+        return;
+      }
+      const url = response.url();
+      const contentType = response.headers()?.["content-type"] || "";
+
+      if (status === 429) {
+        const preliminary = classifyFlowHttpResponse({ url, status, contentType, bodyText: "" });
+        if (!preliminary.rateLimited) return;
+        response
+          .text()
+          .then((text) => {
+            const detailed = classifyFlowHttpResponse({
+              url,
+              status,
+              contentType,
+              bodyText: (text || "").slice(0, 2000),
+            });
+            triggerRateLimitAbort(opts, {
+              reason: detailed.reason || preliminary.reason,
+              code: detailed.code || preliminary.code,
+              source: "http",
+              productId,
+            });
+          })
+          .catch(() => {
+            triggerRateLimitAbort(opts, {
+              reason: preliminary.reason,
+              code: preliminary.code,
+              source: "http",
+              productId,
+            });
+          });
+        return;
+      }
+
+      const lowerCt = String(contentType).toLowerCase();
+      if (lowerCt && !lowerCt.includes("json") && !lowerCt.includes("text")) return;
+      response
+        .text()
+        .then((text) => {
+          if (opts?.rateLimitAbort?.triggered) return;
+          const classified = classifyFlowHttpResponse({
+            url,
+            status,
+            contentType,
+            bodyText: (text || "").slice(0, 2000),
+          });
+          if (classified.rateLimited) {
+            triggerRateLimitAbort(opts, {
+              reason: classified.reason,
+              code: classified.code,
+              source: "http",
+              productId,
+            });
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore listener errors on closed responses/pages.
+    }
+  };
+  page.on("response", onResponse);
+  return () => {
+    page.off("response", onResponse);
+  };
+}
+
+async function detectFlowRateLimitInDom(page) {
+  try {
+    const candidates = await page.evaluate(() => {
+      const seen = new Set();
+      const out = [];
+      const push = (raw) => {
+        if (!raw) return;
+        const clean = raw.replace(/\s+/g, " ").trim();
+        if (clean.length < 10 || clean.length > 650 || seen.has(clean)) return;
+        seen.add(clean);
+        out.push(clean);
+      };
+
+      const isVisible = (el) => {
+        if (!(el instanceof HTMLElement)) return false;
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
+          return false;
+        }
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+
+      const isExcluded = (el) =>
+        Boolean(
+          el.closest(
+            '[contenteditable="true"], textarea, input, script, style, noscript, button[aria-label="Reuse prompt"]'
+          )
+        );
+
+      const prioritySelectors = [
+        '[role="alert"]',
+        '[role="status"]',
+        '.mat-mdc-snack-bar-container',
+        '.cdk-overlay-pane',
+        '[aria-live="assertive"]',
+        '[aria-live="polite"]',
+      ];
+      for (const sel of prioritySelectors) {
+        for (const el of document.querySelectorAll(sel)) {
+          if (out.length >= 80) return out;
+          if (!isVisible(el) || isExcluded(el)) continue;
+          push(el.innerText);
+        }
+      }
+
+      for (const el of document.querySelectorAll("p, span, div, li")) {
+        if (out.length >= 80) break;
+        if (!isVisible(el) || isExcluded(el)) continue;
+        if (el.querySelector("p, div, li, section, article, table")) continue;
+        push(el.innerText);
+      }
+
+      return out;
+    });
+
+    for (const snippet of candidates) {
+      const matched = matchFlowRateLimitText(snippet);
+      if (matched.matched) return matched;
+    }
+    return { matched: false, snippet: null };
+  } catch {
+    return { matched: false, snippet: null };
+  }
+}
+
+function makeRateLimitedResult(productId, taskId, reason, opts = {}) {
+  const importedCount = Number(opts.importedCount || 0);
+  const expectedCount = Number(opts.expectedCount || 0);
+  return {
+    productId,
+    taskId: taskId || null,
+    projectUrl: opts.projectUrl || null,
+    capturedCount: Number(opts.capturedCount || 0),
+    expectedCount,
+    importedCount,
+    allCleanVerified: Boolean(opts.allCleanVerified),
+    missingSlots: Array.isArray(opts.missingSlots) ? opts.missingSlots : [],
+    durationSec: Number(opts.durationSec || 0),
+    status: "rate_limited",
+    rateLimited: true,
+    rateLimitReason: reason || null,
+    error: formatFlowRateLimitError(reason, { importedCount, expectedCount }),
+  };
+}
+
+async function waitForImagesWithCancel(page, state, targetTotalCount, maxWaitMs, opts, taskId, productId) {
   const start = Date.now();
   let lastPoll = 0;
   let stableNewTilesSince = 0;
@@ -1327,13 +1517,28 @@ async function waitForImagesWithCancel(page, state, targetTotalCount, maxWaitMs,
   state.autoConfirmed = Boolean(state.autoConfirmed);
 
   const neededNew = Math.max(0, targetTotalCount - state.capturedImages.length);
-  if (neededNew === 0) return { cancelled: false };
+  if (neededNew === 0) return { cancelled: false, rateLimited: false, reason: null };
 
   while (Date.now() - start < maxWaitMs) {
+    if (opts?.rateLimitAbort?.triggered) {
+      return { cancelled: false, rateLimited: true, reason: opts.rateLimitAbort.reason };
+    }
+
+    const domLimit = await detectFlowRateLimitInDom(page);
+    if (domLimit.matched) {
+      triggerRateLimitAbort(opts, {
+        reason: domLimit.snippet,
+        code: "DOM_RATE_LIMIT",
+        source: "dom",
+        productId,
+      });
+      return { cancelled: false, rateLimited: true, reason: domLimit.snippet };
+    }
+
     if (taskId && Date.now() - lastPoll >= CANCEL_POLL_INTERVAL_MS) {
       lastPoll = Date.now();
       if (await isTaskCancelled(opts.server, taskId)) {
-        return { cancelled: true };
+        return { cancelled: true, rateLimited: false, reason: null };
       }
     }
 
@@ -1440,7 +1645,7 @@ async function waitForImagesWithCancel(page, state, targetTotalCount, maxWaitMs,
 
     await page.waitForTimeout(2000);
   }
-  return { cancelled: false };
+  return { cancelled: false, rateLimited: false, reason: null };
 }
 
 function buildTopUpPrompt(missingPrompts) {
@@ -1457,6 +1662,7 @@ function computeAggregateStatus(results) {
   if (results.every((r) => r.status === "ok")) return "ok";
   if (results.every((r) => r.status === "cancelled")) return "cancelled";
   if (results.some((r) => r.status === "auth_required")) return "auth_required";
+  if (results.some((r) => r.status === "rate_limited")) return "rate_limited";
   if (results.some((r) => r.status === "ui_drift")) return "ui_drift";
   if (results.some((r) => r.status === "partial" || r.status === "ok")) return "partial";
   if (results.some((r) => r.status === "timeout")) return "timeout";
@@ -1518,8 +1724,14 @@ async function runProductInTab(context, existingPage, productId, opts) {
   let bundle = null;
   let page = existingPage || null;
   let projectUrl = null;
+  let detachRateLimitMonitor = null;
 
   try {
+    if (opts.rateLimitAbort?.triggered) {
+      return makeRateLimitedResult(productId, taskId, opts.rateLimitAbort.reason, {
+        durationSec: Math.round((Date.now() - startedAt) / 1000),
+      });
+    }
     if (await isTaskCancelled(opts.server, taskId)) {
       return makeEmptyResult(productId, taskId, "cancelled", "Cancelled before start.");
     }
@@ -1527,6 +1739,7 @@ async function runProductInTab(context, existingPage, productId, opts) {
     if (!page) {
       page = await context.newPage();
     }
+    detachRateLimitMonitor = attachFlowRateLimitMonitor(page, opts, productId);
     await page.bringToFront().catch(() => {});
 
     const harvestProjectUrl = opts.projectMap[productId] || null;
@@ -1713,6 +1926,30 @@ async function runProductInTab(context, existingPage, productId, opts) {
         projectUrl = initRes.projectUrl;
       }
 
+      if (opts.rateLimitAbort?.triggered) {
+        return makeRateLimitedResult(productId, taskId, opts.rateLimitAbort.reason, {
+          projectUrl,
+          expectedCount,
+          missingSlots: bundle.prompts.map((p) => p.id),
+          durationSec: Math.round((Date.now() - startedAt) / 1000),
+        });
+      }
+      const preSubmitDomLimit = await detectFlowRateLimitInDom(page);
+      if (preSubmitDomLimit.matched) {
+        triggerRateLimitAbort(opts, {
+          reason: preSubmitDomLimit.snippet,
+          code: "DOM_RATE_LIMIT",
+          source: "dom",
+          productId,
+        });
+        return makeRateLimitedResult(productId, taskId, preSubmitDomLimit.snippet, {
+          projectUrl,
+          expectedCount,
+          missingSlots: bundle.prompts.map((p) => p.id),
+          durationSec: Math.round((Date.now() - startedAt) / 1000),
+        });
+      }
+
       // 3 & 4. Atomic foreground turn: upload refs, attach 8/8 ingredients, dismiss overlays & submit prompt
       const submitTurnErr = await withForeground(opts, page, async () => {
         if (bundle.refFiles.length > 0) {
@@ -1758,14 +1995,40 @@ async function runProductInTab(context, existingPage, productId, opts) {
       }
       console.log(`[flow-runner] [${productId}] Submitted prompt — waiting for ${expectedCount} scene(s)...`);
 
-      // 5. Wait for generated tiles with cooperative cancellation
+      await page.waitForTimeout(1200);
+      if (opts.rateLimitAbort?.triggered) {
+        return makeRateLimitedResult(productId, taskId, opts.rateLimitAbort.reason, {
+          projectUrl,
+          expectedCount,
+          missingSlots: bundle.prompts.map((p) => p.id),
+          durationSec: Math.round((Date.now() - startedAt) / 1000),
+        });
+      }
+      const postSubmitDomLimit = await detectFlowRateLimitInDom(page);
+      if (postSubmitDomLimit.matched) {
+        triggerRateLimitAbort(opts, {
+          reason: postSubmitDomLimit.snippet,
+          code: "DOM_RATE_LIMIT",
+          source: "dom",
+          productId,
+        });
+        return makeRateLimitedResult(productId, taskId, postSubmitDomLimit.snippet, {
+          projectUrl,
+          expectedCount,
+          missingSlots: bundle.prompts.map((p) => p.id),
+          durationSec: Math.round((Date.now() - startedAt) / 1000),
+        });
+      }
+
+      // 5. Wait for generated tiles with cooperative cancellation & fast rate-limit stop
       const wait1 = await waitForImagesWithCancel(
         page,
         state,
         expectedCount,
         opts.timeoutSec * 1000,
         opts,
-        taskId
+        taskId,
+        productId
       );
       if (wait1.cancelled) {
         return {
@@ -1776,14 +2039,16 @@ async function runProductInTab(context, existingPage, productId, opts) {
           durationSec: Math.round((Date.now() - startedAt) / 1000),
         };
       }
+      let hitRateLimit = Boolean(wait1.rateLimited || opts.rateLimitAbort?.triggered);
+      let hitRateLimitReason = wait1.reason || opts.rateLimitAbort?.reason || null;
 
       // 6. Extract full-res =s0 images directly for each newly generated tile
-      if (state.capturedImages.length < expectedCount) {
+      if (!hitRateLimit && state.capturedImages.length < expectedCount) {
         await extractGeneratedTiles(context, page, state, bundle, expectedCount);
       }
 
-      // 7. 5/5 Auto Top-Up (1 retry) if we captured some but not all expected slots
-      if (state.capturedImages.length > 0 && state.capturedImages.length < expectedCount) {
+      // 7. 5/5 Auto Top-Up (1 retry) only when NOT rate-limited
+      if (!hitRateLimit && state.capturedImages.length > 0 && state.capturedImages.length < expectedCount) {
         const missingPrompts = bundle.prompts.filter((p) => !state.capturedSlotIds.has(p.id));
         if (missingPrompts.length > 0 && !(await isTaskCancelled(opts.server, taskId))) {
           console.log(
@@ -1800,7 +2065,8 @@ async function runProductInTab(context, existingPage, productId, opts) {
               expectedCount,
               TOP_UP_TIMEOUT_MS,
               opts,
-              taskId
+              taskId,
+              productId
             );
             if (wait2.cancelled) {
               return {
@@ -1811,8 +2077,10 @@ async function runProductInTab(context, existingPage, productId, opts) {
                 durationSec: Math.round((Date.now() - startedAt) / 1000),
               };
             }
-
-            if (state.capturedImages.length < expectedCount) {
+            if (wait2.rateLimited || opts.rateLimitAbort?.triggered) {
+              hitRateLimit = true;
+              hitRateLimitReason = wait2.reason || opts.rateLimitAbort?.reason || hitRateLimitReason;
+            } else if (state.capturedImages.length < expectedCount) {
               await extractGeneratedTiles(context, page, state, bundle, expectedCount);
             }
           } catch (err) {
@@ -1821,6 +2089,22 @@ async function runProductInTab(context, existingPage, productId, opts) {
             );
           }
         }
+      }
+
+      if (hitRateLimit && state.capturedImages.length === 0) {
+        return makeRateLimitedResult(productId, taskId, hitRateLimitReason, {
+          projectUrl,
+          capturedCount: 0,
+          expectedCount,
+          importedCount: 0,
+          allCleanVerified: false,
+          missingSlots: bundle.prompts.map((p) => p.id),
+          durationSec: Math.round((Date.now() - startedAt) / 1000),
+        });
+      }
+      if (hitRateLimit) {
+        state.rateLimited = true;
+        state.rateLimitReason = hitRateLimitReason;
       }
     }
 
@@ -1878,11 +2162,26 @@ async function runProductInTab(context, existingPage, productId, opts) {
       { encoding: "utf8" }
     );
     const imported = JSON.parse(cliOut);
+    const importedCount = imported.importedCount ?? scenes.length;
     const missingSlots = bundle.prompts
       .filter((p) => !state.capturedSlotIds.has(p.id))
       .map((p) => p.id);
-    const status = missingSlots.length === 0 ? "ok" : "partial";
     const durationSec = Math.round((Date.now() - startedAt) / 1000);
+
+    if (state.rateLimited || opts.rateLimitAbort?.triggered) {
+      const reason = state.rateLimitReason || opts.rateLimitAbort?.reason || null;
+      return makeRateLimitedResult(productId, taskId, reason, {
+        projectUrl,
+        capturedCount: state.capturedImages.length,
+        expectedCount,
+        importedCount,
+        allCleanVerified: Boolean(imported.allCleanVerified),
+        missingSlots,
+        durationSec,
+      });
+    }
+
+    const status = missingSlots.length === 0 ? "ok" : "partial";
 
     return {
       productId,
@@ -1890,7 +2189,7 @@ async function runProductInTab(context, existingPage, productId, opts) {
       projectUrl,
       capturedCount: state.capturedImages.length,
       expectedCount,
-      importedCount: imported.importedCount ?? scenes.length,
+      importedCount,
       allCleanVerified: Boolean(imported.allCleanVerified),
       missingSlots,
       durationSec,
@@ -1909,6 +2208,9 @@ async function runProductInTab(context, existingPage, productId, opts) {
       projectUrl,
     };
   } finally {
+    if (detachRateLimitMonitor) {
+      detachRateLimitMonitor();
+    }
     if (page && page !== existingPage) {
       await page.close().catch(() => {});
     }
@@ -2069,6 +2371,13 @@ async function main() {
 
     // Pooled multi-tab execution inside the single persistent context
     opts.fgLock = createAsyncMutex();
+    opts.rateLimitAbort = {
+      triggered: false,
+      reason: null,
+      code: null,
+      source: null,
+      detectedAt: null,
+    };
     const queue = [...opts.products];
     const resultsByProduct = new Map();
     const workerCount = Math.min(opts.concurrency, queue.length);
@@ -2077,6 +2386,17 @@ async function main() {
       while (queue.length > 0) {
         const productId = queue.shift();
         if (!productId) break;
+        if (opts.rateLimitAbort.triggered) {
+          resultsByProduct.set(
+            productId,
+            makeRateLimitedResult(
+              productId,
+              opts.taskMap[productId] || null,
+              opts.rateLimitAbort.reason
+            )
+          );
+          continue;
+        }
         const reusePage = workerIdx === 0 && resultsByProduct.size === 0 ? firstPage : null;
         const res = await runProductInTab(context, reusePage, productId, opts);
         resultsByProduct.set(productId, res);
@@ -2091,7 +2411,19 @@ async function main() {
         makeEmptyResult(id, opts.taskMap[id] || null, "error", "Worker produced no result.")
     );
     const status = computeAggregateStatus(results);
-    emitResult({ ok: status === "ok", status, results });
+    const rateLimitedPayload =
+      status === "rate_limited"
+        ? {
+            rateLimitReason:
+              opts.rateLimitAbort.reason ||
+              results.find((r) => r.status === "rate_limited")?.rateLimitReason ||
+              null,
+            error:
+              results.find((r) => r.status === "rate_limited" && r.error)?.error ||
+              formatFlowRateLimitError(opts.rateLimitAbort.reason),
+          }
+        : {};
+    emitResult({ ok: status === "ok", status, ...rateLimitedPayload, results });
   } finally {
     await context.close().catch(() => {});
   }

@@ -91,6 +91,9 @@ export interface FlowStatusInfo {
   signedIn: boolean;
   verifiedAt: string | null;
   lastLoginError: string | null;
+  rateLimited: boolean;
+  rateLimitMessage: string | null;
+  rateLimitedAt: string | null;
   loginInProgress: boolean;
   activeTaskIds: string[];
 }
@@ -101,6 +104,7 @@ export interface FlowServiceOptions {
   dataDir: string;
   sseBus: StudioSseBus;
   repoRoot: string;
+  runnerScriptPath?: string;
 }
 
 export interface RunFlowTasksInput {
@@ -116,6 +120,7 @@ export interface FlowService {
   setBrowserPreference(pref: FlowBrowserPreference): FlowStatusInfo;
   launchLogin(): { ok: boolean; alreadyRunning: boolean; status: FlowStatusInfo };
   verifyAuth(): Promise<FlowStatusInfo>;
+  clearRateLimit(): FlowStatusInfo;
   runFlowTasks(input: RunFlowTasksInput): {
     started: boolean;
     taskIds: string[];
@@ -137,6 +142,8 @@ interface FlowRunnerItemResult {
   durationSec: number;
   status: string;
   error: string | null;
+  rateLimited?: boolean;
+  rateLimitReason?: string | null;
 }
 
 interface FlowRunnerResultPayload {
@@ -144,6 +151,7 @@ interface FlowRunnerResultPayload {
   status: string;
   results?: FlowRunnerItemResult[];
   error?: string;
+  rateLimitReason?: string | null;
 }
 
 interface ActiveFlowBatch {
@@ -690,10 +698,13 @@ function safeKillChild(child: ChildProcess | null): void {
 export function createFlowService(options: FlowServiceOptions): FlowService {
   const { db, assetStore, dataDir, sseBus, repoRoot } = options;
   const profileDir = path.join(dataDir, "flow-chrome-profile");
-  const runnerScript = path.join(repoRoot, "scripts", "flow-runner.mjs");
+  const runnerScript = options.runnerScriptPath ?? path.join(repoRoot, "scripts", "flow-runner.mjs");
 
   let loginChild: ChildProcess | null = null;
   let lastLoginErrorOverride: string | null = null;
+  let rateLimited = false;
+  let rateLimitMessage: string | null = null;
+  let rateLimitedAt: string | null = null;
   const activeByTaskId = new Map<string, ActiveFlowBatch>();
   const activeBatches = new Set<ActiveFlowBatch>();
 
@@ -745,6 +756,9 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       signedIn,
       verifiedAt,
       lastLoginError: signedIn ? null : lastLoginErrorOverride ?? lastLoginError,
+      rateLimited,
+      rateLimitMessage,
+      rateLimitedAt,
       loginInProgress: loginChild !== null && loginChild.exitCode === null,
       activeTaskIds: [...activeByTaskId.keys()],
     };
@@ -756,6 +770,15 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       message,
       payload: getStatus() as unknown as Record<string, unknown>,
     });
+  };
+
+  const clearRateLimit = (): FlowStatusInfo => {
+    rateLimited = false;
+    rateLimitMessage = null;
+    rateLimitedAt = null;
+    const status = getStatus();
+    broadcastFlowStatus("Cleared Google Flow rate-limit notice.");
+    return status;
   };
 
   const setBrowserPreference = (pref: FlowBrowserPreference): FlowStatusInfo => {
@@ -771,6 +794,9 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
     }
     loginChild = null;
     lastLoginErrorOverride = null;
+    rateLimited = false;
+    rateLimitMessage = null;
+    rateLimitedAt = null;
     const { activeBrowser, activeProfileDir } = resolveBrowserState();
     fs.mkdirSync(activeProfileDir, { recursive: true });
     const args = [runnerScript, "--login-only", "--profile", activeProfileDir];
@@ -845,6 +871,11 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
         lastLoginErrorOverride = parsed?.ok
           ? null
           : parsed?.error || stderr.trim().slice(-300) || "Google Flow is not signed in.";
+        if (parsed?.ok) {
+          rateLimited = false;
+          rateLimitMessage = null;
+          rateLimitedAt = null;
+        }
         resolve();
       });
       child.once("error", () => {
@@ -916,6 +947,11 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
     if (claimedTasks.length === 0) {
       return { started: false, taskIds: [] };
     }
+
+    // Reset any prior rate-limit banner when starting a fresh Flow run.
+    rateLimited = false;
+    rateLimitMessage = null;
+    rateLimitedAt = null;
 
     const productIds: string[] = [];
     const taskMap: Record<string, string> = {};
@@ -1027,6 +1063,34 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       const warmMatch = body.match(/Project pre-warmed \(waiting for prompts\):\s*(https?:\/\/\S+)/i);
       const projMatch = body.match(/Created project:\s*(https?:\/\/\S+)/i);
       const capMatch = body.match(/Captured image #(\d+)/i);
+      const rateLimitMatch = body.match(/^RATE_LIMITED:\s*(.+)$/i);
+
+      if (rateLimitMatch) {
+        const detail = rateLimitMatch[1]!.trim();
+        rateLimited = true;
+        rateLimitMessage =
+          `Google Flow hit a rate or quota limit and was stopped. Your SEO copy and $0 I2I Prompt Pack are still saved—wait for your Flow limit to reset before retrying. (${detail})`;
+        rateLimitedAt = rateLimitedAt ?? new Date().toISOString();
+        const updated = updateTask(db, fresh.id, {
+          status: "processing",
+          progressPercent: fresh.progress_percent,
+          progressMessage: "Google Flow rate limit reached — stopping Flow...",
+          stageEvent: {
+            stage: "flow.rate_limit",
+            status: "failed",
+            note: rateLimitMessage,
+          },
+        });
+        sseBus.broadcast({
+          type: "task.updated",
+          shopId: updated.shop_id,
+          productId: updated.product_id,
+          taskId: updated.id,
+          message: updated.progress_message,
+        });
+        broadcastFlowStatus(rateLimitMessage);
+        return;
+      }
 
       if (warmMatch) {
         const updated = updateTask(db, fresh.id, {
@@ -1129,6 +1193,15 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
       }
 
       const parsed = parseFlowResultJson(stdout);
+      const batchRateLimited =
+        parsed?.status === "rate_limited" ||
+        Boolean(parsed?.results?.some((item) => item.status === "rate_limited" || item.rateLimited));
+
+      if (parsed?.status === "ok" && !batchRateLimited) {
+        rateLimited = false;
+        rateLimitMessage = null;
+        rateLimitedAt = null;
+      }
       if (parsed?.status === "auth_required") {
         writeAuthState(activeProfileDir, {
           verified: false,
@@ -1136,6 +1209,18 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
         });
         lastLoginErrorOverride = parsed.error || "Google Flow sign-in required.";
         broadcastFlowStatus("Google Flow sign-in required.");
+      }
+      if (batchRateLimited) {
+        const firstLimited = parsed?.results?.find(
+          (item) => item.status === "rate_limited" || item.rateLimited
+        );
+        rateLimited = true;
+        rateLimitedAt = rateLimitedAt ?? new Date().toISOString();
+        rateLimitMessage =
+          firstLimited?.error ||
+          parsed?.error ||
+          rateLimitMessage ||
+          "Google Flow hit a rate or quota limit and was stopped. Your SEO copy and $0 I2I Prompt Pack are still saved—wait for your Flow limit to reset before retrying.";
       }
       const resultsByTaskId = new Map<string, FlowRunnerItemResult>();
       const resultsByProductId = new Map<string, FlowRunnerItemResult>();
@@ -1173,6 +1258,8 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
             });
           }
 
+          const isRateLimited =
+            itemResult.status === "rate_limited" || Boolean(itemResult.rateLimited);
           const isOk = itemResult.status === "ok";
           const isPartial = itemResult.status === "partial";
           const nextStatus = isOk
@@ -1185,16 +1272,22 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
             : isPartial
               ? `Partial: imported ${itemResult.importedCount}/${itemResult.expectedCount} Flow scene(s).`
               : itemResult.error ||
+                (isRateLimited ? rateLimitMessage : null) ||
                 `Google Flow finished with status: ${itemResult.status}`;
 
           const updated = updateTask(db, fresh.id, {
             status: nextStatus,
             progressPercent: isOk || isPartial ? 100 : fresh.progress_percent,
-            progressMessage: message,
-            result: itemResult as unknown as Record<string, unknown>,
+            progressMessage: isRateLimited
+              ? "Google Flow rate limit reached — Flow stopped."
+              : message,
+            result: {
+              ...(itemResult as unknown as Record<string, unknown>),
+              ...(isRateLimited ? { rateLimited: true } : {}),
+            },
             errorMessage: isOk || isPartial ? null : message,
             stageEvent: {
-              stage: "flow.finish",
+              stage: isRateLimited ? "flow.rate_limit" : "flow.finish",
               status: isOk ? "done" : isPartial ? "warn" : "failed",
               note: message,
               metrics: {
@@ -1202,7 +1295,39 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
                 expectedCount: itemResult.expectedCount,
                 importedCount: itemResult.importedCount,
                 durationSec: itemResult.durationSec,
+                ...(isRateLimited ? { rateLimited: true } : {}),
               },
+            },
+          });
+          sseBus.broadcast({
+            type: "task.updated",
+            shopId: updated.shop_id,
+            productId: updated.product_id,
+            taskId: updated.id,
+            message: updated.progress_message,
+          });
+          continue;
+        }
+
+        if (batchRateLimited) {
+          const message =
+            rateLimitMessage ||
+            "Google Flow hit a rate or quota limit and was stopped. Your SEO copy and $0 I2I Prompt Pack are still saved—wait for your Flow limit to reset before retrying.";
+          const updated = updateTask(db, fresh.id, {
+            status: "failed",
+            progressPercent: fresh.progress_percent,
+            progressMessage: "Google Flow rate limit reached — Flow stopped.",
+            result: {
+              status: "rate_limited",
+              rateLimited: true,
+              error: message,
+            },
+            errorMessage: message,
+            stageEvent: {
+              stage: "flow.rate_limit",
+              status: "failed",
+              note: message,
+              metrics: { rateLimited: true },
             },
           });
           sseBus.broadcast({
@@ -1245,7 +1370,7 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
         });
       }
 
-      broadcastFlowStatus();
+      broadcastFlowStatus(batchRateLimited ? rateLimitMessage ?? undefined : undefined);
     };
 
     child.once("exit", (code) => finalize(code));
@@ -1290,6 +1415,7 @@ export function createFlowService(options: FlowServiceOptions): FlowService {
     setBrowserPreference,
     launchLogin,
     verifyAuth,
+    clearRateLimit,
     runFlowTasks,
     cancelTask,
     close,

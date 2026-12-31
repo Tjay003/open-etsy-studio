@@ -138,6 +138,7 @@ export interface CreateStudioAppOptions {
   version?: string;
   sseBus?: StudioSseBus;
   liveBridge?: LiveBridgeHub;
+  flowRunnerScriptPath?: string;
 }
 
 export interface StudioAppContext {
@@ -846,6 +847,7 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
     dataDir,
     sseBus,
     repoRoot: getDefaultRepoRoot(),
+    runnerScriptPath: options.flowRunnerScriptPath,
   });
   const cliWorkerService = createCliWorkerService({
     db,
@@ -2429,6 +2431,11 @@ export function createStudioApp(options: CreateStudioAppOptions): StudioAppConte
 
   app.post("/api/flow/verify", async (c) => {
     const status = await flowService.verifyAuth();
+    return c.json({ ok: true, ...status });
+  });
+
+  app.post("/api/flow/clear-limit", (c) => {
+    const status = flowService.clearRateLimit();
     return c.json({ ok: true, ...status });
   });
 
