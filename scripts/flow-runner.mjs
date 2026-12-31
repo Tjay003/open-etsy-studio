@@ -701,10 +701,36 @@ async function dismissFlowOverlays(page) {
       continue;
     }
 
+    const closeIconBtn = page
+      .locator('.cdk-overlay-pane button[aria-label*="Close" i], .cdk-overlay-pane button[aria-label*="Dismiss" i]')
+      .first();
+    if (await closeIconBtn.isVisible().catch(() => false)) {
+      await closeIconBtn.click({ timeout: 1500, force: true }).catch(() => {});
+      await page.waitForTimeout(250);
+      continue;
+    }
+
     await page.keyboard.press("Escape").catch(() => {});
+    await page
+      .evaluate(() => {
+        const target = document.activeElement || document.body;
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            code: "Escape",
+            keyCode: 27,
+            bubbles: true,
+          })
+        );
+      })
+      .catch(() => {});
     await page.waitForTimeout(250);
 
     if ((await page.locator(".cdk-overlay-backdrop-showing").count().catch(() => 0)) > 0) {
+      const backdrop = page.locator(".cdk-overlay-backdrop-showing").last();
+      await backdrop
+        .click({ position: { x: 10, y: 10 }, force: true, timeout: 1500 })
+        .catch(() => {});
       await page.mouse.click(20, 20).catch(() => {});
       await page
         .evaluate(() => {
@@ -719,6 +745,12 @@ async function dismissFlowOverlays(page) {
       i >= 2 &&
       (await page.locator(".cdk-overlay-backdrop-showing").count().catch(() => 0)) > 0
     ) {
+      const addIngredientsBtn = page
+        .locator('button[aria-label*="Add ingredients" i]')
+        .first();
+      if (await addIngredientsBtn.isVisible().catch(() => false)) {
+        await addIngredientsBtn.click({ force: true, timeout: 1500 }).catch(() => {});
+      }
       await page
         .evaluate(() => {
           const trigger = document.querySelector(
@@ -730,7 +762,20 @@ async function dismissFlowOverlays(page) {
       await page.waitForTimeout(300);
     }
   }
-  return (await page.locator(".cdk-overlay-backdrop-showing").count().catch(() => 0)) === 0;
+  const remaining = await page.locator(".cdk-overlay-backdrop-showing").count().catch(() => 0);
+  if (remaining > 0) {
+    const snippet = await page
+      .evaluate(() => {
+        const pane = document.querySelector(".cdk-overlay-pane");
+        return pane ? (pane.innerText || "").replace(/\s+/g, " ").trim().slice(0, 240) : "";
+      })
+      .catch(() => "");
+    console.warn(
+      `[flow-runner] Overlay backdrop still open after 5 attempts (count=${remaining})${snippet ? `: "${snippet}"` : ""}`
+    );
+    return false;
+  }
+  return true;
 }
 
 async function waitForRefsUploadedToLibrary(page, expectedCount) {
@@ -805,16 +850,24 @@ async function attachUploadedRefsToChatbox(page, refFiles, productId) {
 
       await targetBtn.scrollIntoViewIfNeeded().catch(() => {});
       await targetBtn.click({ timeout: 3000 }).catch(() => {});
-      await page.waitForTimeout(250);
+      await page.waitForTimeout(350);
 
-      // Step 2: if clicking the item only selected it into the preview pane, click "Add to prompt"
+      // Step 2: if .cdk-overlay-pane closed, the 1-click attach succeeded.
+      // Otherwise wait up to 2000ms for "Add to prompt" to be visible & enabled, click it, and wait for count to increase.
       attachedCount = await ingredientImgs.count().catch(() => 0);
-      if (attachedCount === beforeAttach && (await overlayPane.isVisible().catch(() => false))) {
+      const paneStillOpen = await overlayPane.isVisible().catch(() => false);
+      if (paneStillOpen && attachedCount === beforeAttach) {
         const addToPromptBtn = page
           .locator(".cdk-overlay-pane button.detail-add-to-prompt-btn")
           .or(page.locator(".cdk-overlay-pane button", { hasText: /Add to prompt/i }))
           .first();
-        if (await waitVisible(addToPromptBtn, 1500)) {
+        if (await waitVisible(addToPromptBtn, 2000)) {
+          const enabledDeadline = Date.now() + 2000;
+          while (Date.now() < enabledDeadline) {
+            const enabled = await addToPromptBtn.isEnabled().catch(() => false);
+            if (enabled) break;
+            await page.waitForTimeout(100);
+          }
           const clicked = await addToPromptBtn
             .click({ timeout: 2000 })
             .then(() => true)
@@ -829,7 +882,7 @@ async function attachUploadedRefsToChatbox(page, refFiles, productId) {
                 .catch(() => {});
             });
           }
-          const attachDeadline = Date.now() + 1500;
+          const attachDeadline = Date.now() + 2000;
           while (Date.now() < attachDeadline) {
             attachedCount = await ingredientImgs.count().catch(() => 0);
             if (attachedCount > beforeAttach) break;
@@ -841,6 +894,7 @@ async function attachUploadedRefsToChatbox(page, refFiles, productId) {
       attachedCount = await ingredientImgs.count().catch(() => 0);
       if (attachedCount === beforeAttach) {
         stalledAttempts += 1;
+        await dismissFlowOverlays(page);
         if (stalledAttempts >= 3) {
           console.log(
             `[flow-runner] [${productId}] Stopping ingredient attach after 3 stalled clicks (${attachedCount}/${refFiles.length} attached).`
@@ -1032,17 +1086,50 @@ async function fillAndSubmitPrompt(page, text, state) {
     state.promptSubmitted = true;
   }
 
-  const startBtn = page.getByRole("button", { name: /Start generation/i }).first();
-  if (await startBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      const disabled = await startBtn.isDisabled().catch(() => false);
-      if (!disabled) break;
-      await page.waitForTimeout(200);
+  const submittedLen = (await promptInput.innerText().catch(() => "")).trim().length;
+  const triggerSubmit = async (preferCtrlEnter = false) => {
+    const startBtn = page.getByRole("button", { name: /Start generation/i }).first();
+    if (await startBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const disabled = await startBtn.isDisabled().catch(() => false);
+        if (!disabled) break;
+        await page.waitForTimeout(200);
+      }
+      await startBtn.click({ timeout: 5000 }).catch(async () => {
+        await page.keyboard.press(preferCtrlEnter ? "Control+Enter" : "Enter").catch(() => {});
+      });
+    } else {
+      await page.keyboard.press(preferCtrlEnter ? "Control+Enter" : "Enter").catch(() => {});
     }
-    await startBtn.click({ timeout: 5000 });
-  } else {
-    await page.keyboard.press("Enter");
+  };
+
+  await triggerSubmit(false);
+
+  // Verify submission actually started (prompt cleared/shrank OR Stop button visible)
+  const stopBtn = page.getByRole("button", { name: /Stop/i }).first();
+  const pollSubmitStarted = async (timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await stopBtn.isVisible().catch(() => false)) return true;
+      const len = (await promptInput.innerText().catch(() => "")).trim().length;
+      if (len === 0 || (submittedLen > 20 && len < submittedLen * 0.5)) return true;
+      await page.waitForTimeout(250);
+    }
+    return false;
+  };
+
+  const started = await pollSubmitStarted(4000);
+  if (!started) {
+    const remainingText = (await promptInput.innerText().catch(() => "")).trim();
+    if (remainingText.length > 0) {
+      console.warn(
+        `[flow-runner] Prompt still present (${remainingText.length} chars) after submit — re-dismissing overlays and retrying submit once...`
+      );
+      await dismissFlowOverlays(page);
+      await triggerSubmit(true);
+      await pollSubmitStarted(3000);
+    }
   }
 }
 
@@ -1236,6 +1323,7 @@ async function waitForImagesWithCancel(page, state, targetTotalCount, maxWaitMs,
   let stableNewTilesSince = 0;
   let partialStableSince = 0;
   let lastPartialCount = 0;
+  let lastForegroundWakeAt = Date.now();
   state.autoConfirmed = Boolean(state.autoConfirmed);
 
   const neededNew = Math.max(0, targetTotalCount - state.capturedImages.length);
@@ -1290,6 +1378,35 @@ async function waitForImagesWithCancel(page, state, targetTotalCount, maxWaitMs,
     } else {
       stableNewTilesSince = 0;
       partialStableSince = 0;
+      if (Date.now() - lastForegroundWakeAt >= 45_000) {
+        lastForegroundWakeAt = Date.now();
+        try {
+          await withForeground(opts, page, async () => {
+            const promptInput = locatePromptInput(page);
+            const stopBtn = page.getByRole("button", { name: /Stop/i }).first();
+            const stopVisible = await stopBtn.isVisible().catch(() => false);
+            const unsentText = (await promptInput.innerText().catch(() => "")).trim();
+            if (!stopVisible && unsentText.length > 100) {
+              console.warn(
+                `[flow-runner] Foreground wake found unsent prompt (${unsentText.length} chars) with Stop hidden — clicking Start generation to recover...`
+              );
+              await dismissFlowOverlays(page);
+              const startBtn = page.getByRole("button", { name: /Start generation/i }).first();
+              if (await startBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+                await startBtn.click({ timeout: 3000 }).catch(() => {});
+              } else {
+                await page.keyboard.press("Control+Enter").catch(() => {});
+              }
+            }
+            await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+            await page.waitForTimeout(650);
+          });
+        } catch (err) {
+          console.warn(
+            `[flow-runner] Foreground wake turn skipped: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
       if (!state.autoConfirmed && Date.now() - start >= 15000) {
         const goodRespVisible = await page
           .getByRole("button", { name: /Good response/i })

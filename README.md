@@ -6,19 +6,65 @@ Stop paying per-listing SaaS fees or wiring fragile OpenAI/Anthropic billing key
 
 ---
 
+## For AI Agents: One-Shot Setup
+
+Paste this prompt straight into **Antigravity**, **Claude Code**, **Cursor**, **Codex**, or **Gemini CLI**:
+
+```text
+Clone https://github.com/Tjay003/open-etsy-studio and run node scripts/setup.mjs to set it up and start Studio for me.
+```
+
+Using **ChatGPT** or **Claude Web** (no local shell)? Run this 3-line command in your terminal instead:
+
+```bash
+git clone https://github.com/Tjay003/open-etsy-studio.git
+cd open-etsy-studio
+node scripts/setup.mjs
+```
+
+Already cloned the repo? Run this single cross-platform command (zero external dependencies — checks Node.js `>=22.5.0`, pnpm, local AI CLIs, Chromium browsers, installs, builds, and launches Studio):
+
+```bash
+node scripts/setup.mjs
+```
+
+Preflight doctor only (exits `0` when Node.js `>=22.5.0` and `pnpm` are ready):
+
+```bash
+node scripts/setup.mjs --check
+```
+
+Useful flags: `--skip-install`, `--skip-build`, `--no-open`, `--port <num>`.
+
+### Platform Support Matrix
+
+| Environment | One-Shot Setup | Built-in Auto-Worker | MCP / Live Session Bridge |
+| --- | --- | --- | --- |
+| **Local Agents** (Antigravity, Claude Code, Cursor, Codex, Gemini CLI, OpenCode) | Yes (`node scripts/setup.mjs`) | Yes (runs copy, prompts & Flow locally) | Yes (stdio MCP or `studio-cli`) |
+| **Claude Desktop / Cowork** | No shell — run `pnpm setup` locally first | Yes (once server is running) | Yes (stdio MCP in Desktop config) |
+| **Web Chats** (ChatGPT / Claude / Gemini web) | No local filesystem access | Manual dropzone / copy-paste | No (use `$0` I2I Prompt Packs + auto-scrubber) |
+
+> **2 Optional Human-Only Steps:**
+> 1. **Google Flow 1-time sign-in** — sign into your Google account once inside the dedicated Flow browser profile (`pnpm flow`) for zero-token scene generation.
+> 2. **Chrome Extension load** — load `extension/` unpacked in `chrome://extensions` (Developer mode) to enable 1-click AliExpress & universal page clipping.
+
+---
+
 ## Feature Highlights
 
 | Feature | What You Get |
 | --- | --- |
+| **Built-in Multi-Provider Auto-Worker** | Runs listing Copy, `$0` I2I Prompts, and Google Flow scene generation directly from the Studio UI — **zero MCP config required**. Works with local AI CLIs (`agy`, `claude`, `codex`, `gemini`, `opencode`) **or** direct APIs (Gemini, Anthropic, OpenAI, Ollama). |
+| **Zero-Token Google Flow Automation** | Deterministic Playwright runner (`scripts/flow-runner.mjs` / `pnpm flow`) drives Google Flow in your signed-in Chromium profile with 0 LLM browser tokens and automatically imports/scrubs finished scenes. |
+| **Adaptive Image Pyramid** | Builds tiered resolution references and a deduplicated 48-tile Sharp `contact-sheet.jpg` plus full-res pinned sizing charts so vision models and agents ground every measurement, color, and count accurately without blowing token budgets. |
 | **Native Agent Vision & Image Gen (`$0` I2I Fallback)** | Agents with native image gen (like Antigravity) prepare, generate, import, and scrub scenes automatically. Agents without native image gen save a ready-to-paste **`$0` I2I Prompt Pack** for Google Flow, Gemini, or ChatGPT. |
 | **Sharp EXIF / C2PA Scrubber + Forensics** | Strips EXIF, IPTC, XMP, and C2PA/AI provenance metadata from every uploaded or generated photo and shows a before/after forensics audit. |
-| **48-Tile Contact Sheet Grounding** | Bundles up to 48 deduplicated supplier photos into one Sharp `contact-sheet.jpg` plus full-res pinned sizing charts so agents never hallucinate specs or dimensions. |
 | **Etsy / Google / Pinterest SEO Scorecard** | Live 8-check quality scorer (13 tag slots, multi-word tags, title SEO, search-snippet opener, category depth, zero AI clichés, evidence depth, buyer clarity footer) with automatic self-polish loop when score `< 85`. |
 | **Multi-Shop Rules & Pricing Markup** | Manage multiple Etsy shops with independent voice, banned phrases, policy footer, scene slot blueprints, markup multipliers, and rounding rules (`none`, `.99`, `.95`, whole dollar). |
 | **Listed Tracker** | One-click `Posted on Etsy` status tracking across Catalog and Studio Focus View, preserving live status even after draft updates. |
 | **Browser ZIP + `listing.xlsx` Export** | Client-side ZIP bundle export with ordered clean photos, resolved alt texts, and formatted `listing.xlsx` spreadsheet — no server bottleneck. |
 | **Chrome Extension Clipper** | MV3 extension with 1-click AliExpress harvesting, background bulk URL queue, and a Universal Side Panel Clipper for any website (`Ctrl+V` screenshot paste, drag/drop, star ref, pin sizing charts). Auto-pairs on `localhost:4321`. |
-| **Live SSE Browser UI + 5-Step Setup Wizard** | Warm light-mode React 19 UI with real-time Server-Sent Events (agent task queue, live heartbeat badge, instant scrubbed scene updates) and a guided 5-step onboarding wizard. |
+| **Live SSE Browser UI + 6-Step Setup Wizard** | Warm light-mode React 19 UI with real-time Server-Sent Events (agent task queue, live heartbeat badge, instant scrubbed scene updates) and a guided 6-step onboarding wizard. |
 
 ---
 
@@ -49,7 +95,7 @@ pnpm build
 pnpm studio
 ```
 
-`pnpm studio` starts the local server on **`http://127.0.0.1:4321`** and **automatically opens your browser** to the 5-step Setup Wizard!
+`pnpm studio` starts the local server on **`http://127.0.0.1:4321`** and **automatically opens your browser** to the 6-step Setup Wizard!
 
 > **Developer mode:** run `pnpm dev` to develop `packages/server` (`:4321`) and `packages/web` (`:5173`) with hot reload.
 
@@ -70,9 +116,13 @@ Say **`"run etsy listing studio"`** in Antigravity, Claude Code, Cursor, or Code
 
 ---
 
-## Connect Your AI Agent (MCP Setup)
+## Connect Your AI Agent (Auto-Worker or MCP Setup)
 
-First build the packages so `packages/mcp/dist/server.js` exists:
+**No MCP required to get started:** Open Etsy Studio ships a **Built-in Multi-Provider Auto-Worker** that dispatches queued Copy, Prompt Pack, and Google Flow jobs directly from the browser UI using either:
+- **Local AI CLIs** already installed on your machine (`agy`, `claude`, `codex`, `gemini`, `opencode`), or
+- **Direct API providers** (Gemini, Anthropic, OpenAI, or local Ollama).
+
+If you prefer **two-way MCP / Live Session Bridge** control inside your IDE or coding agent, first build the packages so `packages/mcp/dist/server.js` exists:
 
 ```bash
 pnpm build
@@ -160,6 +210,16 @@ The portable agent skill lives at [`.agents/skills/open-etsy-studio/SKILL.md`](.
 - **100% local:** SQLite database, product images, contact sheets, and scrubbed scenes live exclusively in `./data/` (which is **gitignored** by default).
 - **Zero telemetry:** No analytics, no crash reporters, no remote SaaS calls, and no account sign-in.
 - **Localhost pairing only:** The Chrome extension allowlist is restricted strictly to `localhost:4321`, `127.0.0.1:4321`, `localhost:5173`, and `127.0.0.1:5173` using a per-install random `X-Studio-Token`.
+
+---
+
+## Troubleshooting
+
+- **Node `< 22.5` error (`node:sqlite` not found):** `node:sqlite` requires **Node.js 22.5+**. Install or switch to Node 22 LTS from [nodejs.org](https://nodejs.org/), then re-run `node scripts/setup.mjs`.
+- **Missing `pnpm`:** Enable Corepack and activate pnpm 9: `corepack enable && corepack prepare pnpm@9.15.4 --activate` (or install globally via `npm install -g pnpm@9`).
+- **Google Flow 1-time sign-in:** Open **Agent & Storage** in the Studio UI and click **Connect Google Flow** to sign into your Google account once inside the dedicated Chromium profile.
+- **No local AI CLI installed:** Open **Agent & Storage** and add a free Gemini API key, an OpenAI/OpenRouter key, or a local Ollama URL — the built-in Auto-Worker runs without any CLI installed.
+- **Chrome Extension out of date after pulling updates:** Open `chrome://extensions` and click the **refresh (↻)** icon on the Open Etsy Studio extension card.
 
 ---
 

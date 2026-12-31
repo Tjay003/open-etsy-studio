@@ -100,8 +100,21 @@ describe("asset-store & server discovery", () => {
 
     const outside = path.join(tmpDir, "outside.txt");
     fs.writeFileSync(outside, "nope");
-    fs.symlinkSync(outside, path.join(store.assetsDir, "escape.txt"));
-    expect(() => resolveSafePath(store.assetsDir, "escape.txt")).toThrow(ValidationError);
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(outside, path.join(store.assetsDir, "escape.txt"));
+      symlinkCreated = true;
+    } catch (err) {
+      if (
+        process.platform !== "win32" ||
+        (err as NodeJS.ErrnoException).code !== "EPERM"
+      ) {
+        throw err;
+      }
+    }
+    if (symlinkCreated) {
+      expect(() => resolveSafePath(store.assetsDir, "escape.txt")).toThrow(ValidationError);
+    }
 
     const rel = store.writeAsset("shops/s1/test.txt", Buffer.from("hello"));
     expect(store.readAsset(rel).toString()).toBe("hello");

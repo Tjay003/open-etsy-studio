@@ -95,6 +95,11 @@ describe("@open-etsy-studio/server API integration", () => {
       sseBus,
       version: "0.1.0-test",
     });
+    await ctx.app.request("/api/worker/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
 
     exifJpeg = await makeExifJpeg({ r: 210, g: 120, b: 60 });
     exifJpegAlt = await makeExifJpeg({ r: 50, g: 140, b: 190 });
@@ -331,9 +336,22 @@ describe("@open-etsy-studio/server API integration", () => {
     const outsideFile = path.join(tempRoot, "secret.txt");
     fs.writeFileSync(outsideFile, "do-not-leak", "utf8");
     const symlinkPath = path.join(dataDir, "assets", "escape-link.txt");
-    fs.symlinkSync(outsideFile, symlinkPath);
-    const symlinkRes = await ctx.app.request("/api/assets/escape-link.txt");
-    expect(symlinkRes.status).toBe(400);
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(outsideFile, symlinkPath);
+      symlinkCreated = true;
+    } catch (err) {
+      if (
+        process.platform !== "win32" ||
+        (err as NodeJS.ErrnoException).code !== "EPERM"
+      ) {
+        throw err;
+      }
+    }
+    if (symlinkCreated) {
+      const symlinkRes = await ctx.app.request("/api/assets/escape-link.txt");
+      expect(symlinkRes.status).toBe(400);
+    }
 
     // Build contact sheet from local scrubbed photo.
     const sheetRes = await ctx.app.request(
@@ -845,6 +863,11 @@ describe("Live Session Bridge (/api/agent/wait)", () => {
       internalToken: token,
       version: "0.1.0-test",
     });
+    await ctx.app.request("/api/worker/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
 
     const shopRes = await ctx.app.request("/api/shops", {
       method: "POST",
@@ -1055,6 +1078,11 @@ describe("Live Session Bridge (/api/agent/wait)", () => {
       port: 4411,
       internalToken: "parity-token-1234567890",
     });
+    await parityCtx.app.request("/api/worker/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
 
     try {
       const storageRes = await parityCtx.app.request("/api/storage/config");
@@ -1164,7 +1192,7 @@ describe("Live Session Bridge (/api/agent/wait)", () => {
       const flowRes = await parityCtx.app.request(`/api/products/${prodId}/flow-bundle`);
       expect(flowRes.status).toBe(200);
       const flowZip = await JSZip.loadAsync(Buffer.from(await flowRes.arrayBuffer()));
-      expect(flowZip.file("PROMPT-PACK.txt")).not.toBeNull();
+      expect(flowZip.file("00-all-in-one-prompt.txt")).not.toBeNull();
       expect(flowZip.file("prompt-pack.json")).not.toBeNull();
 
       const diskRes = await parityCtx.app.request("/api/export/save-to-disk", {

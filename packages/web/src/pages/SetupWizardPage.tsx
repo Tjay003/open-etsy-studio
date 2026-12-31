@@ -28,7 +28,7 @@ import {
 } from "@open-etsy-studio/core/browser";
 import { studioApi } from "../lib/api";
 import { buildLiveBridgeCommand, buildMcpConfigJson } from "../lib/prompts";
-import type { ShopRecord, StorageInspection, StudioStatus } from "../lib/types";
+import type { ShopRecord, StorageInspection, StudioStatus, WorkerStatusInfo } from "../lib/types";
 import { parseSceneSlots } from "../lib/types";
 import { BrandLogo } from "../components/BrandLogo";
 
@@ -103,6 +103,22 @@ export function SetupWizardPage({
     "antigravity",
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [workerStatus, setWorkerStatus] = useState<WorkerStatusInfo | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    studioApi
+      .getWorkerStatus()
+      .then((res) => {
+        if (active) setWorkerStatus(res);
+      })
+      .catch(() => {
+        // Ignore initial worker status error
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -754,12 +770,12 @@ export function SetupWizardPage({
                   </h1>
                   <p className="mt-1 text-sm text-muted">
                     No API keys needed — plug Open Etsy Studio directly into your existing agent
-                    subscription via MCP or `studio-cli`.
+                    subscription via MCP or <code className="font-mono text-xs text-ink">studio-cli</code>.
                   </p>
                 </div>
                 <span
                   className={`chip border-line ${
-                    status.agentListening || status.agentConnected
+                    status.agentListening || status.agentConnected || workerStatus?.available
                       ? "bg-ok-bg text-ok-fg"
                       : "bg-warn-bg text-warn-fg"
                   }`}
@@ -768,15 +784,61 @@ export function SetupWizardPage({
                     className={`h-2 w-2 rounded-full ${
                       status.agentListening || status.agentConnected
                         ? "bg-live animate-pulse"
-                        : "bg-warn-fg"
+                        : workerStatus?.available
+                          ? "bg-live"
+                          : "bg-warn-fg"
                     }`}
                   />
                   {status.agentListening
                     ? `Live Session Listening${status.agentListeners?.[0]?.agentName ? ` · ${status.agentListeners[0].agentName}` : ""}`
                     : status.agentConnected
                       ? "Agent Connected!"
-                      : "Waiting for agent…"}
+                      : workerStatus?.available
+                        ? "Auto-Worker Ready"
+                        : "Waiting for agent…"}
                 </span>
+              </div>
+
+              <div className="rounded-control border-2 border-line bg-bg p-3.5 text-xs shadow-hard-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-ink">Built-in Auto-Worker Status</div>
+                  {workerStatus?.available ? (
+                    <span className="chip border-line bg-ok-bg text-ok-fg">
+                      <span className="h-2 w-2 rounded-full bg-live" />
+                      Ready · Zero MCP Config
+                    </span>
+                  ) : workerStatus ? (
+                    <span className="chip border-line bg-warn-bg text-warn-fg">
+                      No local CLI detected
+                    </span>
+                  ) : (
+                    <span className="chip border-hair bg-card text-muted">Checking…</span>
+                  )}
+                </div>
+                {workerStatus?.available ? (
+                  <p className="mt-1.5 text-muted">
+                    Detected engine(s):{" "}
+                    <strong className="font-semibold text-ink">
+                      {workerStatus.providers
+                        .filter((p) => p.available)
+                        .map((p) => p.name)
+                        .join(", ")}
+                    </strong>
+                    . Copywriting, Prompt Packs, and Google Flow already work automatically with{" "}
+                    <strong className="font-semibold text-ink">zero MCP config</strong>.
+                  </p>
+                ) : workerStatus ? (
+                  <p className="mt-1.5 text-muted">
+                    No local AI CLI was detected on <code className="font-mono text-ink">PATH</code>.
+                    Configure a Direct API key or local Ollama in{" "}
+                    <strong className="font-semibold text-ink">Agent &amp; Storage</strong> after
+                    finishing the wizard, or connect an MCP client below.
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="pt-1">
+                <p className="mono-head">Optional: MCP &amp; Live Session Bridge</p>
               </div>
 
               <div className="rounded-control border-2 border-line bg-bg-2 p-3 text-xs">

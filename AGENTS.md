@@ -16,18 +16,22 @@ No Docker, no Supabase, no cloud bill, and no LLM/image API keys are required.
 
 ## Core Commands
 
+- `pnpm setup` (`node scripts/setup.mjs`) — One-shot cross-platform setup & preflight doctor (use `--check` to verify Node `>=22.5.0`, `pnpm`, AI CLIs, and browsers without installing/starting).
 - `pnpm install` — Install workspace dependencies (requires Node.js `>=22.5.0` and pnpm 9).
 - `pnpm build` — Compile all workspace packages (required before `pnpm studio`, `pnpm mcp`, or `pnpm bridge`).
 - `pnpm studio` — Start local server and auto-open `http://127.0.0.1:4321`.
 - `pnpm bridge` — Park a Live Session Bridge listener (`node packages/mcp/dist/cli.js wait`) that wakes on browser clicks via `POST /api/agent/wait`.
+- `pnpm flow` — Run deterministic zero-token Google Flow automation (`node scripts/flow-runner.mjs`).
 - `pnpm dev` — Run `@open-etsy-studio/server` (`:4321`) and `@open-etsy-studio/web` (`:5173`) in parallel.
 - `pnpm mcp` — Launch the stdio MCP server (16 `studio_*` tools including `studio_tasks_wait`).
 - `pnpm extension:check` — Syntax-check all 5 Chrome extension JS files with `node --check`.
 - `pnpm check` — Run `lint`, `build`, `typecheck`, `extension:check`, and `test`.
 
-## Live Session Bridge Mode
+## Live Session Bridge & Built-in Auto-Worker
 
-When the user asks to **"run etsy listing studio"** (two-way Browser ↔ Agent mode):
+Open Etsy Studio supports two ways to execute queued tasks:
+- **Built-in Multi-Provider Auto-Worker (zero MCP config):** Runs Copy, `$0` I2I Prompt Packs, and zero-token Google Flow (`scripts/flow-runner.mjs`) directly from the server using local AI CLIs (`agy`, `claude`, `codex`, `gemini`, `opencode`) or direct APIs (Gemini, Anthropic, OpenAI, Ollama).
+- **Live Session Bridge Mode** — when the user asks to **"run etsy listing studio"** (two-way Browser ↔ Agent mode):
 1. Ensure built (`pnpm build` if `dist/` is missing) and launch the server in the background (`pnpm studio` or `node packages/server/dist/cli.js --no-open`).
 2. Start the blocking bridge listener in the background via `studio-cli wait` (`node packages/mcp/dist/cli.js wait --agent "<AgentName>" --capabilities vision,image_gen`) or MCP `studio_tasks_wait`. It parks on `POST /api/agent/wait` (with SQLite poll fallback) and flips the UI to **Live Session Listening**.
 3. Whenever a browser click queues a task, the listener wakes immediately and auto-claims it. **Per-Product Fresh Subagent Rule (Mandatory):** the parent session acts strictly as a lean **Live Session Coordinator** and MUST spawn a **fresh subagent per product** (`invoke_subagent` with `TypeName: "self"`, `Model: "flash"` for fast 2–3 turn Phase A copy/prompt workers, e.g. role `Product #001 Worker`, or `Shop Theme Analyzer` for `shop.analyze_theme` / `shop.analyze_slot_theme` tasks) so every product runs with isolated, clean context and zero cross-product carryover. For fast Phase A execution, workers should finish in ≤3 turns: (1) load compact `prepare_bundle`, (2) inspect `contact-sheet.jpg` (+ sizing chart only if text is illegible), (3) save `studio_draft_save` + crisp `studio_scene_save_prompt_pack` + `studio_tasks_update` in a single combined call. Keep slot prompts crisp (2–4 sentences, ~400–650 chars) so `00-all-in-one-prompt.txt` stays ~4–4.8 KB, and include `analysis` + `flowTileNumber` + distinct clean `tileNumber`s so Flow bundles up to 8 clean angles (`00-reference-main` + `01..07-reference-angle`). The subagent marks `completed` (or `failed`, or `45%` waiting for the pooled `flow-runner.mjs` run), and returns a short summary. Immediately **re-arm `wait`** after dispatching (max 3 concurrent product workers).

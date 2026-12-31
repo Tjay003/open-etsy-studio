@@ -12,6 +12,12 @@ Read `AGENTS.md` and `.agents/skills/open-etsy-studio/SKILL.md` for full convent
 - `packages/web` — Vite 6 + React 19 + Tailwind CSS 3 UI (`:5173` in dev, bundled at `:4321`).
 - `extension/` — MV3 Chrome Clipper (AliExpress 1-click/bulk + Universal Side Panel), auto-paired to localhost via `/api/extension/session` and `POST /api/extension/ingest` (`X-Studio-Token`).
 
+## Quick Setup & Core Commands
+
+- `pnpm setup` (`node scripts/setup.mjs`) — One-shot cross-platform setup & preflight doctor (`--check` verifies Node `>=22.5.0`, `pnpm`, local AI CLIs, and Chromium browsers).
+- `pnpm flow` (`node scripts/flow-runner.mjs`) — Deterministic zero-token Google Flow automation.
+- Built-in Multi-Provider Auto-Worker handles Copy, Prompt Packs, and Flow directly from the Studio UI (local CLIs `agy`/`claude`/`codex`/`gemini`/`opencode` or Gemini/Anthropic/OpenAI/Ollama APIs) with zero MCP config.
+
 ## Mandatory Agent Workflow
 
 For **Live Session Mode** (*"run etsy listing studio"*): start the server (`pnpm studio` or `--no-open`), then arm `studio_tasks_wait` / `node packages/mcp/dist/cli.js wait --agent "<Name>" --capabilities vision,image_gen` (`pnpm bridge`). Browser clicks wake it immediately via `POST /api/agent/wait` (with SQLite poll fallback); process the task, stream updates via `studio_tasks_update`, and re-arm `wait`.
