@@ -9,7 +9,7 @@ Open Etsy Studio is a **zero-API-key, local-first, agent-native** Etsy Listing S
 | `packages/core` | Domain logic, SQLite persistence via Node 22 built-in `node:sqlite`, Sharp EXIF/C2PA scrubber, metadata forensics, 48-tile contact sheet builder, and browser-safe exports (`@open-etsy-studio/core/browser`, `@open-etsy-studio/core/export`). |
 | `packages/server` | Local Hono HTTP server + SSE live event stream + static UI host on `http://127.0.0.1:4321` (auto-opens the user's browser on `pnpm studio`). |
 | `packages/mcp` | Stdio MCP server (`packages/mcp/dist/server.js`) exposing `studio_*` tools to AI agents, plus `studio-cli` fallback for shell-only workflows. |
-| `packages/web` | Vite 6 + React 19 + Tailwind CSS 3 browser UI (`My Products`, `Studio`, `Photo Cleaner`, `Shop Rules`, `Agent Setup`, and 5-step Setup Wizard). Uses relative `/api/*` calls and live SSE updates. |
+| `packages/web` | Vite 6 + React 19 + Tailwind CSS 3 browser UI (`My Products`, `Studio`, `Photo Cleaner`, `Shop Rules`, `Agent Setup`, and 6-step Setup Wizard). Uses relative `/api/*` calls and live SSE updates. |
 | `extension/` | MV3 Chrome Extension Clipper (AliExpress 1-click/bulk queue + Universal Side Panel Clipper for any site). Auto-pairs with `http://localhost:4321` / `http://127.0.0.1:4321` via `/api/extension/session` and ingests via `POST /api/extension/ingest` with `X-Studio-Token`. |
 
 No Docker, no Supabase, no cloud bill, and no LLM/image API keys are required.

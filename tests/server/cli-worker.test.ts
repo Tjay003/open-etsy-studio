@@ -101,7 +101,7 @@ describe("cli-sandbox & cli-prompts helpers", () => {
   it("buildCombinedCopyAndPromptsPrompt includes anti-leakage rules, tile zoom guidance, and crisp prompt schema", () => {
     const prompt = buildCombinedCopyAndPromptsPrompt({
       productTitle: "Walnut Side Table",
-      shopProfile: { shop_name: "Alder & Loom", scene_design_theme: "Nordic daylight" },
+      shopProfile: { shop_name: "Nordic Craft Studio", scene_design_theme: "Nordic daylight" },
       tileZoomGuidance: "FULL-RESOLUTION TILE ZOOM-IN (./tiles/tile-01.jpg .. ./tiles/tile-04.jpg)",
       sceneSlots: DEFAULT_SCENE_SLOTS.slice(0, 2),
     });
@@ -144,7 +144,7 @@ describe("cli-worker-service & worker HTTP routes", () => {
     });
 
     const shop = createShop(ctx.db, {
-      shop_name: "Alder & Loom",
+      shop_name: "Nordic Craft Studio",
       scene_design_theme: "Copenhagen Nordic daylight",
       policy_footer: "Made to order. Ships within 5-7 business days.",
       setActive: true,

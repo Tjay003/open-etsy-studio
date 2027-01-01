@@ -427,7 +427,7 @@ export function ShopRulesPage({
               id="new-shop-name"
               value={newShopName}
               onChange={(e) => setNewShopName(e.target.value)}
-              placeholder="e.g. MugMuse"
+              placeholder="e.g. Birch & Clay"
               className="input min-h-[38px] text-xs"
             />
             <button

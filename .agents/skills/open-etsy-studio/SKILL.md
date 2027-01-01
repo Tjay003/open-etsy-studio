@@ -77,7 +77,7 @@ Call `studio_status`.
 #### Tier 2 — Agents WITHOUT Native Image Generation (e.g., Claude Code, Cursor, Codex)
 1. Call `studio_scene_save_prompt_pack` with `{ productId, mode, analysis, flowTileNumber, prompts }` containing one copy-pasteable image-to-image prompt per slot in the shop blueprint, explicitly anchored to the product reference photo and styling theme.
    - **Smart Reference Picker & Crisp Prompt Rules:**
-     - Keep each slot prompt short and crisp (2–4 sentences, ~400–650 chars) so `00-all-in-one-prompt.txt` stays ~4–4.8 KB (matching `EtsyFullStack`).
+     - Keep each slot prompt short and crisp (2–4 sentences, ~400–650 chars) so `00-all-in-one-prompt.txt` stays ~4–4.8 KB.
      - Always record `analysis` (`productType`, `scaleAndSetting`, `rationale`), `flowTileNumber`, and distinct clean `tileNumber`s on each slot (disqualifying dimension charts, text overlays, badges, and watermarks) so up to **8 clean angles** (`00-reference-main` + `01..07-reference-angle`) are bundled automatically into both the Flow manifest and ZIP.
 2. Inform the user that the **`$0` I2I Prompt Pack** is saved in Studio under **Scenes & Prompts**. They can paste each prompt into Google Flow, Gemini, or ChatGPT with their reference image attached, then drag-and-drop the results into Studio's batch dropzone for automatic Sharp EXIF/C2PA scrubbing.
 

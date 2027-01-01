@@ -6,3 +6,7 @@ data/
 .DS_Store
 coverage/
 .lavish/
+Thumbs.db
+*.db
+*.db-wal
+*.db-shm
