@@ -8,6 +8,7 @@ First-run users are redirected to the 6-step Setup Wizard at `/setup`, where the
 - `setup-skip-header` lets the user click `Skip setup` in the header to complete setup immediately with defaults and navigate to `/catalog`.
 - `setup-skip-footer` offers `Skip for now` in the wizard footer on steps 1–5.
 - `setup-persists` marks `setup_completed = "true"` in SQLite so subsequent visits to `/` land on `/catalog`.
+- Step 5 (`Connect Agent`) also displays live Built-in Auto-Worker status (`GET /api/worker/status`).
 
 ## How to get to it (user POV)
 
@@ -29,9 +30,13 @@ Preconditions:
     { "action": "waitText", "text": "Choose Your Working Folder" },
     { "action": "snapshot", "file": "setup-wizard-before.json" },
     { "action": "screenshot", "file": "setup-wizard-before.png" },
+    { "action": "clickButton", "name": "Shop Identity" },
+    { "action": "waitText", "text": "Shop Identity & Brand Voice" },
     { "action": "clickButton", "name": "Skip setup" },
     { "action": "assertPath", "path": "/catalog" },
     { "action": "waitText", "text": "My Products" },
+    { "action": "goto", "path": "/" },
+    { "action": "assertPath", "path": "/catalog" },
     { "action": "snapshot", "file": "setup-wizard-after.json" },
     { "action": "screenshot", "file": "setup-wizard-after.png" }
   ]

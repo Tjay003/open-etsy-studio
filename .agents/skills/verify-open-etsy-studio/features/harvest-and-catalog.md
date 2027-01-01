@@ -4,7 +4,7 @@ Users add products manually on `/harvest` (or via the Chrome extension) and brow
 
 ## Sub-features
 
-- `harvest-manual` creates a manual product with photos (`REF` pinning and `Ctrl+V` paste), title, `Supplier cost (USD)`, optional `Source URL`, and notes via `Scrub & Add Product`.
+- `harvest-manual` creates a manual product with photos (`REF` pinning and `Ctrl+V` paste), `Working title`, `Supplier cost (USD)`, `Source URL (optional)`, and `Specs, dimensions & agent notes` via `Scrub & Add Product`.
 - `catalog-header-actions` shows the compact `Queue` pill, smart split button (`Copy + I2I ($0)` / `Copy + Flow` / `Copy + Prompts` / `Copy Only` targeting selected rows when checked or unbuilt rows when none are checked) with popover (`Choose Generate Mode` including `Copy + Google Flow (/browser)` + `Photo Pack Tools`: `Flow ZIP (N)`, `Upload Scenes`), and `+ Add Products`.
 - `catalog-completeness` displays `${sceneCount}/${expectedSceneCount} scenes` on each card and a 1-click `Fill N missing` button (calling `POST /api/flow/run` with `onlyMissingSlots: true`) whenever enabled slots are still missing.
 - `catalog-trash-confirm` opens a `ConfirmDialog` (`Move to Trash`) before both single-card Trash and bulk `Trash (N)` actions.
@@ -51,3 +51,4 @@ Preconditions:
 - `Reset Built` is no longer in the top `Select all` strip—it lives inside the bulk bar's `•••` overflow menu.
 - AliExpress URL bulk harvesting depends on the Chrome extension and external network pages—do not expect headless Chrome runs to scrape AliExpress.
 - `Flow ZIP (N)` inside the header popover stays disabled with a `Select rows` hint when zero products are checked.
+- `Needs Flow (N)` is computed client-side over the currently fetched filter set, so switching to narrower filters updates that count.

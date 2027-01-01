@@ -301,41 +301,66 @@ async function cmdSeedTask(flags) {
 
     const id = flags.id?.trim() || `task_verify_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const kind = flags.kind?.trim() || "scene.flow";
-    const status = flags.status?.trim() || "completed";
-    const progress = Number.isFinite(Number(flags.progress)) ? Number(flags.progress) : status === "completed" ? 100 : 50;
-    const message = flags.message?.trim() || "Seeded by verify-studio.mjs.";
+    const isRateLimited = flags["rate-limited"] === "true" || flags["rate-limited"] === true;
+    const status = isRateLimited ? "failed" : flags.status?.trim() || "completed";
+    const progress = Number.isFinite(Number(flags.progress))
+      ? Number(flags.progress)
+      : status === "completed"
+        ? 100
+        : isRateLimited
+          ? 45
+          : 50;
+    const defaultRateLimitMsg =
+      "Google Flow hit a rate or quota limit and was stopped. Your SEO copy and $0 I2I Prompt Pack are still saved—wait for your Flow limit to reset before retrying. (Nano Banana 3 has 0 images left in its 24-hour window)";
+    const errorMessage =
+      typeof flags["error-message"] === "string" && flags["error-message"].trim()
+        ? flags["error-message"].trim()
+        : isRateLimited
+          ? defaultRateLimitMsg
+          : null;
+    const message = flags.message?.trim() || (isRateLimited ? "Google Flow rate limit reached — Flow stopped." : "Seeded by verify-studio.mjs.");
     const now = Date.now();
     const iso = (offsetSec) => new Date(now + offsetSec * 1000).toISOString();
 
-    const defaultStageLog =
-      status === "completed"
+    const defaultStageLog = isRateLimited
+      ? [
+          { stage: "claim", status: "done", note: "Isolated worker claimed task.", ts: iso(-60) },
+          { stage: "sheet", status: "done", note: "Loaded cached contact sheet.", metrics: { durationSec: 0.4, cached: true }, ts: iso(-50) },
+          { stage: "copy", status: "done", note: "Saved SEO copy and prompt pack.", metrics: { durationSec: 12, provider: "agy", speedProfile: "fast" }, ts: iso(-30) },
+          { stage: "flow.rate_limit", status: "failed", note: errorMessage || defaultRateLimitMsg, metrics: { rateLimited: true }, ts: iso(-10) },
+        ]
+      : status === "completed"
         ? [
             { stage: "claim", status: "done", note: "Isolated worker claimed task.", ts: iso(-60) },
-            { stage: "sheet", status: "done", note: "Loaded cached contact sheet.", metrics: { cached: true }, ts: iso(-50) },
-            { stage: "flow-launch", status: "done", note: "Opened Flow tab in persistent Chrome pool.", metrics: { projectUrl: "https://flow.google.com/project/verify-demo" }, ts: iso(-35) },
-            { stage: "flow-capture", status: "done", note: "Captured 5/5 full-res 1K scenes.", metrics: { scenes: "5/5", projectUrl: "https://flow.google.com/project/verify-demo" }, ts: iso(-12) },
+            { stage: "sheet", status: "done", note: "Loaded cached contact sheet.", metrics: { durationSec: 0.5, cached: true }, ts: iso(-50) },
+            { stage: "copy", status: "done", note: "Saved grounded SEO draft.", metrics: { durationSec: 14, provider: "agy", speedProfile: "fast" }, ts: iso(-42) },
+            { stage: "flow.warmup", status: "done", note: "Flow project pre-warmed in parallel while AI drafts copy.", metrics: { projectUrl: "https://flow.google.com/project/verify-demo" }, ts: iso(-40) },
+            { stage: "flow.launch", status: "done", note: "Opened Flow tab in persistent Chrome pool.", metrics: { projectUrl: "https://flow.google.com/project/verify-demo" }, ts: iso(-35) },
+            { stage: "flow.capture", status: "done", note: "Captured 5/5 full-res 1K scenes.", metrics: { scenes: "5/5", projectUrl: "https://flow.google.com/project/verify-demo" }, ts: iso(-12) },
             { stage: "scrub", status: "done", note: "Stripped EXIF/C2PA metadata (0 B remaining).", metrics: { metadataBytes: 0 }, ts: iso(-4) },
-            { stage: "done", status: "done", note: "Synced clean scenes to Studio.", ts: iso(-1) },
+            { stage: "flow.finish", status: "done", note: "Imported 5/5 Flow scene(s).", metrics: { durationSec: 48, capturedCount: 5, expectedCount: 5, importedCount: 5 }, ts: iso(-1) },
           ]
         : [
             { stage: "claim", status: "done", note: "Claimed by flow-runner pool.", ts: iso(-25) },
-            { stage: "flow-capture", status: "started", note: message, ts: iso(-5) },
+            { stage: "flow.capture", status: "started", note: message, ts: iso(-5) },
           ];
 
     const stageLogJson = flags["stage-log-json"] ? flags["stage-log-json"] : JSON.stringify(defaultStageLog);
     const resultJson =
       flags["result-json"] !== undefined
         ? flags["result-json"]
-        : status === "completed"
-          ? JSON.stringify({ seoScore: 100, importedCount: 5, projectUrl: "https://flow.google.com/project/verify-demo" })
-          : null;
+        : isRateLimited
+          ? JSON.stringify({ status: "rate_limited", rateLimited: true, error: errorMessage || defaultRateLimitMsg })
+          : status === "completed"
+            ? JSON.stringify({ seoScore: 100, importedCount: 5, projectUrl: "https://flow.google.com/project/verify-demo" })
+            : null;
 
     db.prepare(
       `INSERT INTO agent_tasks (
         id, shop_id, product_id, kind, status, progress_percent,
         progress_message, payload_json, result_json, error_message,
         stage_log_json, created_at, started_at, completed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       product.shop_id,
@@ -346,6 +371,7 @@ async function cmdSeedTask(flags) {
       message,
       JSON.stringify({ engine: "google_flow", includeCopywriting: true, useAllInOnePrompt: true }),
       resultJson,
+      errorMessage,
       stageLogJson,
       iso(-65),
       status === "queued" ? null : iso(-60),
@@ -656,15 +682,21 @@ async function cmdBrowserRun(flags) {
         const ok = await cdp.evaluate(`(() => {
           const wanted = ${JSON.stringify(step.name)}.trim().toLowerCase();
           const exactOnly = ${JSON.stringify(Boolean(step.exact))};
-          const els = Array.from(document.querySelectorAll('button, a, [role="button"]')).filter((el) => {
+          const isVisible = (el) => {
             const rect = el.getBoundingClientRect();
             return rect.width > 0 && rect.height > 0;
-          });
+          };
           const getLabel = (el) => (el.getAttribute('aria-label') || '').trim().toLowerCase();
           const getText = (el) => (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-          const match =
-            els.find((el) => getLabel(el) === wanted || getText(el) === wanted) ||
-            (exactOnly ? null : els.find((el) => getText(el).includes(wanted) || getLabel(el).includes(wanted)));
+          const pickFrom = (scope) => {
+            const els = Array.from(scope.querySelectorAll('button, a, [role="button"]')).filter(isVisible);
+            return (
+              els.find((el) => getLabel(el) === wanted || getText(el) === wanted) ||
+              (exactOnly ? null : els.find((el) => getText(el).includes(wanted) || getLabel(el).includes(wanted)))
+            );
+          };
+          const openDialogs = Array.from(document.querySelectorAll('dialog[open], [role="dialog"]')).filter(isVisible);
+          const match = (openDialogs.length > 0 ? pickFrom(openDialogs[openDialogs.length - 1]) : null) || pickFrom(document);
           if (!match) return false;
           match.scrollIntoView({ block: 'center' });
           match.click();
@@ -678,22 +710,38 @@ async function cmdBrowserRun(flags) {
         const ok = await cdp.evaluate(`(() => {
           const wanted = ${JSON.stringify(step.label)}.trim().toLowerCase();
           const value = ${JSON.stringify(String(step.value))};
-          let target = null;
-          for (const lbl of document.querySelectorAll('label')) {
-            const txt = (lbl.innerText || lbl.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-            if (txt === wanted || txt.includes(wanted)) {
-              const forId = lbl.getAttribute('for');
-              if (forId) target = document.getElementById(forId);
-              if (!target) target = lbl.querySelector('input, textarea');
-              if (target) break;
+          const resolveLabelInput = (lbl) => {
+            const forId = lbl.getAttribute('for');
+            if (forId) {
+              const byId = document.getElementById(forId);
+              if (byId) return byId;
             }
+            return lbl.querySelector('input, textarea');
+          };
+          const labels = Array.from(document.querySelectorAll('label'));
+          let target = null;
+          for (const matchExact of [true, false]) {
+            for (const lbl of labels) {
+              const txt = (lbl.innerText || lbl.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+              if (matchExact ? txt === wanted : txt.includes(wanted)) {
+                const candidate = resolveLabelInput(lbl);
+                if (candidate) {
+                  target = candidate;
+                  break;
+                }
+              }
+            }
+            if (target) break;
           }
           if (!target) {
             const inputs = Array.from(document.querySelectorAll('input, textarea'));
             target = inputs.find((el) => {
               const a = (el.getAttribute('aria-label') || '').trim().toLowerCase();
               const p = (el.getAttribute('placeholder') || '').trim().toLowerCase();
-              return a === wanted || p === wanted || p.includes(wanted);
+              return a === wanted || p === wanted;
+            }) || inputs.find((el) => {
+              const p = (el.getAttribute('placeholder') || '').trim().toLowerCase();
+              return p.includes(wanted);
             });
           }
           if (!target) return false;

@@ -53,7 +53,7 @@ Supported `browser-run` step actions (passed via `--steps-file <path>` or `--ste
 - `goto`: `{ "action": "goto", "path": "/" }`
 - `waitText`: `{ "action": "waitText", "text": "My Products" }`
 - `assertPath`: `{ "action": "assertPath", "path": "/catalog" }`
-- `clickButton`: `{ "action": "clickButton", "name": "Scenes", "exact": true }` (prefers exact button text/label match before falling back to substring match; set `"exact": true` to disallow substring fallback)
+- `clickButton`: `{ "action": "clickButton", "name": "Scenes", "exact": true }` (prefers the topmost open `dialog[open]`/`[role="dialog"]` before falling back to the full document, and prefers exact button text/label match before substring match; set `"exact": true` to disallow substring fallback)
 - `fillLabel`: `{ "action": "fillLabel", "label": "Title", "value": "Verify Ceramic Lamp" }`
 - `pressKey`: `{ "action": "pressKey", "key": "Escape" }`
 - `scroll`: `{ "action": "scroll", "y": 800 }`
@@ -100,7 +100,7 @@ All helper subcommands live in `.agents/skills/verify-open-etsy-studio/scripts/v
 | `launch` | `node .agents/skills/verify-open-etsy-studio/scripts/verify-studio.mjs launch --port 4399` | Start isolated server on empty temp `--data-dir` and wait for `/api/status` ready. |
 | `doctor` | `node .agents/skills/verify-open-etsy-studio/scripts/verify-studio.mjs doctor` | Read-only check verifying PID, build dist, `/api/status`, and isolation. |
 | `seed-product` | `node .agents/skills/verify-open-etsy-studio/scripts/verify-studio.mjs seed-product --title "Verify Ceramic Lamp" --quote "18.50"` | Create a manual test product via `POST /api/products` on the isolated instance. |
-| `seed-task` | `node .agents/skills/verify-open-etsy-studio/scripts/verify-studio.mjs seed-task --status completed` | Insert a sample `agent_tasks` row with `stage_log_json` into the isolated `studio.db` for Queue/Inspector tests. |
+| `seed-task` | `node .agents/skills/verify-open-etsy-studio/scripts/verify-studio.mjs seed-task --status completed` | Insert a sample `agent_tasks` row with canonical `flow.*` stage logs and timing metrics (`--rate-limited`, `--error-message <text>` supported) into the isolated `studio.db` for Queue/Inspector tests. |
 | `browser-run` | `node .agents/skills/verify-open-etsy-studio/scripts/verify-studio.mjs browser-run --steps-file steps.json` | Drive headless Chrome via CDP, check console/exceptions, save snapshots & PNGs to `evidenceDir`. |
 | `db-check` | `node .agents/skills/verify-open-etsy-studio/scripts/verify-studio.mjs db-check` | Open isolated `studio.db` read-only and print summary of settings, shops, products, drafts, and tasks. |
 | `cleanup` | `node .agents/skills/verify-open-etsy-studio/scripts/verify-studio.mjs cleanup` | Terminate only the spawned PID, delete disposable `dataDir`, preserve `evidenceDir`. |

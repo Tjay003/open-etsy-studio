@@ -4,10 +4,10 @@ Shop Rules (`/shop-profiles`) lets users manage multiple Etsy shops and configur
 
 ## Sub-features
 
-- `rules-defaults` pre-fills blank fields with universal default shop rules (`DEFAULT_SHOP_RULES`) without overwriting user-configured fields.
+- `rules-defaults` pre-fills blank fields with universal default shop rules (`DEFAULT_SHOP_RULES`) without overwriting user-configured fields, and displays the `Google Sheets webhook` status row (`Manage webhook on Export & Sheets →`) below `Policy footer` inside the Shop Identity & Rules card.
 - `rules-reset` opens a confirmation dialog when clicking `Reset to Defaults`; confirming resets only the 6 universal rule fields (`voice`, `seo_rules`, `banned_language`, `description_structure`, `formatting_rules`, `scene_design_theme`) while leaving shop identity, policy footer, pricing, and scene slots untouched.
 - `rules-slots` supports enabling, renaming, reordering, switching Auto/Custom direction, `Default (4)` / `Etsy Full (6)` presets, Flow ZIP template uploads (`POST /api/shops/:shopId/slot-template`), copying slots locally from sibling shops (requires clicking `Save Shop Rules` to persist via `PATCH /api/shops/:shopId`), and global/per-slot inspo theme analysis (`POST /api/shops/:shopId/analyze-theme`) across 1–10 scene slots.
-- `rules-pricing` configures automated markup multiplier and rounding with a live `$18.50 quote → …` preview and links to `/sheets` (`Manage webhook on Export & Sheets →`).
+- `rules-pricing` configures automated markup multiplier and rounding with a live `$18.50 quote → …` preview.
 - `rules-advanced` provides collapsible `Advanced Prompt & Numbering` and `Enforced Etsy & Evidence Rules` sections.
 - `rules-save-sticky` displays an `Unsaved changes` / `Saved` chip alongside `Reset to Defaults` and `Save Shop Rules`, stays floating while scrolling, and persists edits to SQLite.
 
@@ -23,7 +23,7 @@ Preconditions:
 - Isolated server launched via `verify-studio.mjs launch` and setup completed (via `Skip setup`).
 - `verify-studio.mjs doctor` reports `"ok": true`.
 
-- **Verify sticky save bar and reset confirmation.** Run `verify-studio.mjs browser-run --steps-file <steps.json>`:
+- **Verify sticky save bar, reset confirmation, and SQLite persistence.** Run `verify-studio.mjs browser-run --steps-file <steps.json>`:
   ```json
   [
     { "action": "goto", "path": "/shop-profiles" },
@@ -32,10 +32,20 @@ Preconditions:
     { "action": "screenshot", "file": "shop-rules-top.png" },
     { "action": "scroll", "y": 900 },
     { "action": "assertVisible", "name": "Save Shop Rules" },
-    { "action": "screenshot", "file": "shop-rules-scrolled.png" }
+    { "action": "screenshot", "file": "shop-rules-scrolled.png" },
+    { "action": "clickButton", "name": "Reset to Defaults", "exact": true },
+    { "action": "waitText", "text": "Reset universal rules to defaults?" },
+    { "action": "clickButton", "name": "Reset to Defaults", "exact": true },
+    { "action": "fillLabel", "label": "Shop name", "value": "Verified Ceramic Shop" },
+    { "action": "clickButton", "name": "Etsy Full (6)", "exact": true },
+    { "action": "clickButton", "name": "Save Shop Rules", "exact": true },
+    { "action": "waitText", "text": "Shop rules saved" },
+    { "action": "goto", "path": "/shop-profiles" },
+    { "action": "waitText", "text": "Verified Ceramic Shop" },
+    { "action": "screenshot", "file": "shop-rules-saved.png" }
   ]
   ```
-- **Confirm persistence after editing.** Add a `fillLabel` step + `clickButton "Save Shop Rules"` + reload, then run `verify-studio.mjs db-check` to verify the updated shop record is stored in `studio.db`.
+- **Confirm persistence.** Run `verify-studio.mjs db-check` and confirm `shops[0].shop_name === "Verified Ceramic Shop"` and `shops[0].sceneSlotsCount === 6`.
 
 ## Gotchas
 

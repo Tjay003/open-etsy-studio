@@ -42,5 +42,5 @@ Each feature file starts with an H1 title and one paragraph describing user-visi
 - [Harvest and catalog](./harvest-and-catalog.md) covers manual product creation on `/harvest` and filtering/opening products on `/catalog`.
 - [Studio notebook](./studio-notebook.md) covers the Copy & SEO tab, sticky `Save Draft` / `Approve` / `Pack (.zip)` bar, SEO scorecard, and Scenes & Prompts tab.
 - [Photo cleaner and export](./photo-cleaner-and-export.md) covers `/scrubber` metadata cleaning and `/sheets` approved queue & export controls.
-- [Agent and storage](./agent-and-storage.md) covers `/agent` live agent heartbeat, Google Flow status bar, PC storage/export folder status, Live Session Bridge & MCP snippets, `studio-cli` examples, and Chrome extension instructions.
-- [Agent queue and Google Flow](./agent-queue-and-flow.md) covers `AgentQueueDrawer`, 1-click Flow login status, per-task `Cancel`/`Retry`, `TaskFlowInspector` 8-node diagram, `Live Stage Log`, and `Escape` layering.
+- [Agent and storage](./agent-and-storage.md) covers `/agent` live agent heartbeat, Universal Multi-Provider Auto-Worker controls, Google Flow status bar/browser picker/rate-limit banner, PC storage/export folder status, Live Session Bridge & MCP snippets, `studio-cli` examples, and Chrome extension instructions.
+- [Agent queue and Google Flow](./agent-queue-and-flow.md) covers `AgentQueueDrawer`, Flow browser picker/login/rate-limit banner, SSE rate-limit toast, per-task `Cancel`/`Retry`, `TaskFlowInspector` 8-node diagram with timing pills, `Live Stage Log`, and `Escape` layering.
